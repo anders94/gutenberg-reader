@@ -230,8 +230,13 @@ def call_json_with_retries(
             if isinstance(e, LLMStalled):
                 # Same prompt, same greedy answer, same stall. Change what the
                 # model is allowed to prefer rather than asking again.
+                # Both spellings: vLLM reads repetition_penalty, llama.cpp
+                # reads repeat_penalty, and each ignores the other's key —
+                # which is how three retries on goldberry sent the identical
+                # greedy request and stalled identically three times.
                 sampling = {**(sampling or {}),
-                            "repetition_penalty": STALL_RETRY_REPETITION_PENALTY}
+                            "repetition_penalty": STALL_RETRY_REPETITION_PENALTY,
+                            "repeat_penalty": STALL_RETRY_REPETITION_PENALTY}
             if console is not None:
                 console.print(
                     f"  [red]{what} failed (attempt {attempt}/{retries}): {e}[/red]"
