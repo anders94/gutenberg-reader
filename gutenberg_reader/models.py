@@ -28,6 +28,12 @@ class Segment:
     # "inferred" (the free attribution passes), "critic" (a critic correction).
     # A tag is the text's own statement of who spoke; nothing outranks it.
     evidence: str | None = None
+    # When the speaker is "Unknown": who else speaks in the surrounding
+    # scene, nearest first. A renderer that must pick a voice picks one of
+    # these — an unattributed line in a room of four sisters is one of the
+    # sisters, not a man — and a listener can see how wide the doubt is.
+    # Empty for every attributed line.
+    candidates: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -40,6 +46,7 @@ class Segment:
             "end": self.end,
             "para": self.para,
             "evidence": self.evidence,
+            "candidates": self.candidates,
         }
 
     @classmethod
@@ -54,6 +61,7 @@ class Segment:
             end=d.get("end", -1),
             para=d.get("para"),
             evidence=d.get("evidence"),
+            candidates=d.get("candidates", []),
         )
 
 

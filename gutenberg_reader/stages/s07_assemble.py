@@ -133,23 +133,31 @@ def run(
     # name: forward-only naming means early chapters carry whatever name was
     # known at the time ("Meg March" before "Margaret March" was chosen), and
     # this is the backward fix-up.
-    final_chars = text_utils.merge_duplicate_characters(
-        [c for c in characters if not text_utils.is_reserved_character_name(c.name)]
-    )
+    final_chars = [c for c in characters if not text_utils.is_reserved_character_name(c.name)]
+    # The string heuristics (merge entries whose names overlap, promote the
+    # most title-laden alias to the name) are for a roster discovery built.
+    # Run over the ledger's people they wreck what the ledger decided: on
+    # PG 37106 they listed Jo under "Miss Josephine March" and the Laurences
+    # under "Old Mr. Laurence", and the 1,400 lines labelled with the names
+    # the ledger had chosen matched nothing and shipped as Unknown.
+    if ledger is None:
+        final_chars = text_utils.merge_duplicate_characters(final_chars)
     # Labels follow the ledger's renames: a label is always a listing name as
     # of its chapter, never a form, so a form that changed hands ("Miss March")
     # cannot drag the lines of its earlier owner along with it.
     relabel: dict[str, str] = {}
     if ledger is not None:
         relabel = {old: ledger.current(old) for old in ledger.renames}
-    # Then the judgment the deterministic rules cannot make: which entries
-    # are one person ("Meg March" / "Margaret March"), and who owns an alias
-    # two entries claim ("Laurie"). Asked once, for the whole book, with the
-    # line counts in front of the model. With a ledger this is a safety net:
-    # identities were settled chapter by chapter with the text as evidence,
-    # and a form the text gives to two people over the book is not a dispute.
+    # Without a ledger, the judgment the deterministic rules cannot make:
+    # which entries are one person ("Meg March" / "Margaret March"), and who
+    # owns an alias two entries claim ("Laurie"). Asked once, for the whole
+    # book, with the line counts in front of the model. The ledger settles
+    # identities chapter by chapter with the text as evidence, and a review
+    # of names and counts knows less than that: the one run over PG 37106's
+    # ledger proposed folding all 83 other people into Jo, and the name-in-
+    # common guard still let the Marches and Professor Bhaer through.
     moved: list[tuple[str, str, str]] = []
-    if config.cast_review and client is not None:
+    if config.cast_review and client is not None and ledger is None:
         counts = cast.line_counts(chapters_out)
         shared = ledger.shared_forms() if ledger is not None else set()
         merges, owners = cast.review(config, client, final_chars, counts, ignore=shared)
@@ -214,6 +222,24 @@ def run(
             f"{n_remapped} speaker labels, {n_orphaned} orphaned -> Unknown, "
             f"{n_reanchored} tag-backed lines re-anchored[/dim]"
         )
+    # A label that matches nobody is a bug somewhere upstream, and the cost
+    # is a line with no voice. Said out loud, not only under --verbose.
+    if n_orphaned:
+        console.print(
+            f"  [yellow]{n_orphaned} dialogue line(s) were labelled with a name "
+            f"that is not in the cast and are now Unknown[/yellow]"
+        )
+
+    # Whoever is left Unknown gets the company it is in: the people speaking
+    # around it, for a renderer to choose a voice from. Computed last, over
+    # the settled labels.
+    for entry in chapters_out:
+        segs = entry["processed"]["segments"]
+        for i, seg in enumerate(segs):
+            if seg.get("type") == "dialogue" and seg.get("speaker") == "Unknown":
+                seg["candidates"] = text_utils.candidate_speakers(segs, i)
+            else:
+                seg["candidates"] = []
 
     elapsed = time.time() - start_time
     avg_quality = sum(quality_scores) / len(quality_scores) if quality_scores else 1.0

@@ -62,7 +62,8 @@ CONTEXT_SEGMENTS = 8
 # Bumped when a cached chapter's segments stop being usable as they are.
 # 2: segments carry start/end offsets into a reading_text written beside them.
 # 3: the cast is a ledger of people (ledger_after), not a roster of names.
-SEGMENT_FORMAT = 3
+# 4: more speech verbs anchor tags ("grumbled Jo"), so anchors differ.
+SEGMENT_FORMAT = 4
 
 
 def _decide_withholding(

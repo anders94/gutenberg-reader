@@ -465,6 +465,51 @@ def build_segment_windows(segments: list[dict], word_budget: int) -> list[tuple[
     return windows
 
 
+# ── Who an unattributed line could belong to ─────────────────────────────────
+
+# Narration this long with no speech in it ends the scene the line is in.
+SCENE_GAP_WORDS = 150
+# Attributed lines looked at on each side of the unknown one.
+SCENE_REACH = 8
+
+
+def candidate_speakers(segments: list[dict], index: int) -> list[str]:
+    """The people speaking around segments[index], nearest first.
+
+    "Christmas won't be Christmas without any presents" opens Little Women
+    with no tag the extractor knew, and shipped as Unknown; a renderer that
+    picks a voice for Unknown at random may give it a man, when the next
+    three lines are Meg, Amy and Beth and the room holds four girls. This
+    is the set a renderer may choose from: whoever is attributed within the
+    scene, out to SCENE_REACH lines each way, stopping where SCENE_GAP_WORDS
+    of narration passes without speech. Unknown and reserved labels are not
+    candidates. Does not read segments[index] itself.
+    """
+    found: list[tuple[int, int, str]] = []  # (distance, side, name)
+    for step in (-1, 1):
+        gap = 0
+        seen = 0
+        j = index + step
+        while 0 <= j < len(segments) and seen < SCENE_REACH:
+            seg = segments[j]
+            if seg.get("type") == "dialogue":
+                gap = 0
+                speaker = seg.get("speaker")
+                if speaker and speaker != "Unknown" and not is_reserved_character_name(speaker):
+                    seen += 1
+                    found.append((abs(j - index), step, speaker))
+            else:
+                gap += len(seg.get("text", "").split())
+                if gap > SCENE_GAP_WORDS:
+                    break
+            j += step
+    out: list[str] = []
+    for _, _, name in sorted(found):
+        if name not in out:
+            out.append(name)
+    return out
+
+
 # ── Integrity verification ────────────────────────────────────────────────────
 
 def normalize_whitespace(text: str) -> str:
@@ -583,7 +628,17 @@ _SPEECH_VERBS = (
     r"interposed|interrupted|rejoined|responded|urged|insisted|demanded|"
     r"admitted|confessed|agreed|protested|pleaded|began|concluded|sighed|"
     r"shouted|screamed|muttered|stammered|faltered|ventured|suggested|told|"
-    r"addressed|inquired|enquired|retorted|pursued|resumed|persisted|spoke"
+    r"addressed|inquired|enquired|retorted|pursued|resumed|persisted|spoke|"
+    # "grumbled Jo, lying on the rug" is the first tag in Little Women, and
+    # without its verb the line went through free attribution and came back
+    # Unknown. Verbs that only ever report speech when a name follows them.
+    r"grumbled|growled|snapped|groaned|chuckled|giggled|sobbed|gasped|"
+    r"drawled|mumbled|mused|moaned|wailed|roared|scolded|coaxed|assented|"
+    r"queried|announced|explained|assured|warned|snarled|whined|sniffed|"
+    r"panted|echoed|pouted|bawled|hinted|commanded|ordered|begged|implored|"
+    r"entreated|soothed|grunted|hissed|croaked|teased|prompted|objected|"
+    r"proposed|remonstrated|sneered|snorted|sputtered|stuttered|whimpered|"
+    r"yelled|bellowed|lisped|piped|quoth"
 )
 
 SPEECH_VERB_RE = re.compile(r"\b(" + _SPEECH_VERBS + r")\b", re.IGNORECASE)

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 from gutenberg_reader import text_utils
-from gutenberg_reader.models import CharacterInfo
+from gutenberg_reader.models import CharacterInfo, Segment
 
 
 def _alias_map(*names_with_aliases: tuple[str, list[str]]) -> dict[str, str]:
@@ -723,3 +723,57 @@ class TestLoneMentionNearVerb:
     def test_a_name_beside_the_verb_still_counts(self):
         assert text_utils._tag_speaker("The Signora then said,", self._amap()) == "Signora"
         assert text_utils._tag_speaker("said the Signora, smiling,", self._amap()) == "Signora"
+
+
+class TestUnknownCandidates:
+    """An Unknown line still has company: the people speaking around it."""
+
+    @staticmethod
+    def _line(speaker=None, text="...", kind="dialogue"):
+        return {"type": kind, "text": text, "speaker": speaker}
+
+    def test_candidates_are_the_scenes_speakers_nearest_first(self):
+        segs = [
+            self._line("Meg March"),
+            self._line(kind="narration", text="sighed Meg."),
+            self._line("Amy March"),
+            self._line("Unknown"),                      # the line in doubt
+            self._line(kind="narration", text="grumbled somebody."),
+            self._line("Beth March"),
+            self._line("Amy March"),
+            self._line("Unknown"),
+            self._line("Narrator"),
+        ]
+        assert text_utils.candidate_speakers(segs, 3) == ["Amy March", "Beth March", "Meg March"]
+
+    def test_a_long_stretch_of_narration_ends_the_scene(self):
+        segs = [
+            self._line("Mr. Laurence"),
+            self._line(kind="narration", text="word " * (text_utils.SCENE_GAP_WORDS + 1)),
+            self._line("Unknown"),
+            self._line("Jo March"),
+        ]
+        assert text_utils.candidate_speakers(segs, 2) == ["Jo March"]
+
+    def test_the_reach_is_bounded(self):
+        segs = [self._line(f"Person {i}") for i in range(30)]
+        segs[15] = self._line("Unknown")
+        cands = text_utils.candidate_speakers(segs, 15)
+        assert len(cands) == 2 * text_utils.SCENE_REACH
+        assert cands[:2] == ["Person 14", "Person 16"]
+
+    def test_candidates_survive_the_round_trip(self):
+        seg = Segment(type="dialogue", text='"Oh!"', speaker="Unknown",
+                      candidates=["Meg March", "Jo March"])
+        back = Segment.from_dict(seg.to_dict())
+        assert back.candidates == ["Meg March", "Jo March"]
+        assert Segment.from_dict({"type": "dialogue", "text": "x", "speaker": "Jo"}).candidates == []
+
+    def test_grumbled_is_a_speech_verb(self):
+        # The first tag in Little Women.
+        segs = [
+            {"type": "dialogue", "text": '"Christmas won\'t be Christmas without any presents,"'},
+            {"type": "narration", "text": "grumbled Jo, lying on the rug."},
+        ]
+        chars = [CharacterInfo(name="Josephine March", aliases=["Jo"])]
+        assert text_utils.extract_attribution_anchors(segs, chars) == {0: "Josephine March"}

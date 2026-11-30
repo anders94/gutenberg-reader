@@ -92,7 +92,7 @@ gutenberg-reader BOOK_ID [OPTIONS]
 | `--output FILE` | *(auto)* | Override output JSON path |
 | `--chunk-size N` | `1000` | Words per LLM attribution window |
 | `--critic` | on | Run the Stage 06 LLM critic pass (most useful with a larger `--validator` model); `--no-critic` to skip |
-| `--cast-review` | on | At assembly, a whole-book safety net over the ledger: merge entries that are still one person, decide who owns an alias two entries claim, and re-anchor tag-backed lines against the result; `--no-cast-review` to skip |
+| `--cast-review` | on | At assembly, for a cast built without the ledger: merge entries that are one person, decide who owns an alias two entries claim, and re-anchor tag-backed lines against the result. The ledger's cast is final and is not reviewed; `--no-cast-review` to skip |
 | `--force-stage N` | — | Re-run from stage N (1–7) forward, discarding cached results from that stage on |
 | `--chapters N[,N,…]` | — | Process only specific chapter numbers (e.g. `1,2,5`) |
 | `--max-retries N` | `3` | Max LLM retries per attribution window |
@@ -234,7 +234,13 @@ The final JSON has this structure:
 
 Attribution phrases like *"said Mr. Bennet"* or *"replied his wife"* are always `"narration"` segments, never merged into the surrounding dialogue. This lets TTS engines handle attribution in a natural voice separate from the speaking characters.
 
-When the speaker cannot be determined, `speaker` is `"Unknown"`.
+When the speaker cannot be determined, `speaker` is `"Unknown"`, and
+`candidates` lists the characters speaking in the surrounding scene, nearest
+first — the lines within reach on either side, stopping where a long stretch of
+narration ends the scene. An unattributed line in a room of four sisters is one
+of the sisters: a renderer that has to pick a voice picks from `candidates`
+rather than from the whole cast, and a listener can see how wide the doubt is.
+`candidates` is empty on every attributed line.
 
 A dialogue segment whose quotation continues into the next paragraph (Gutenberg
 convention: no closing quote at paragraph end) carries `"notes": "quote-continues"`;
