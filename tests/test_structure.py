@@ -552,3 +552,34 @@ def test_two_chapter_split_fails_the_structure_check():
 
     # An ordinary two-chapter split passes clean.
     assert not structure_checks.check([_info(1, 5000), _info(2, 7000)])
+
+
+def test_a_full_run_prunes_chapters_the_structure_no_longer_has(tmp_path):
+    """PG 37106 was split into 69 chapters once and then into 47; the 22
+    leftovers stayed on disk and in the manifest."""
+    from gutenberg_reader.cache import atomic_write_json, atomic_write_text, chapter_file, read_json
+    from gutenberg_reader.config import Config
+    from gutenberg_reader.models import ChapterInfo
+    from gutenberg_reader.stages import s03_chapters
+
+    config = Config(book_id="t", cache_dir=tmp_path)
+    for n in (1, 2, 3):
+        config.stage_dir(n).mkdir(parents=True)
+    atomic_write_text(config.stage_dir(1) / "book.txt", "".join(f"line {i}\n" for i in range(1, 41)))
+    stale = chapter_file(config.stage_dir(3), 3, ".txt")
+    atomic_write_text(stale, "")
+    atomic_write_json(config.stage_dir(3) / "manifest.json",
+                      {"3": {"start_line": 30, "end_line": 40, "format": s03_chapters.CHAPTER_FORMAT}})
+
+    chapters = [ChapterInfo(number=1, title="I", start_line=1, end_line=20),
+                ChapterInfo(number=2, title="II", start_line=21, end_line=40)]
+    result = s03_chapters.run(config, chapters)
+    assert sorted(result) == [1, 2]
+    assert not stale.exists()
+    assert sorted(read_json(config.stage_dir(3) / "manifest.json")) == ["1", "2"]
+
+    # A --chapters run owns only its slice and leaves the rest alone.
+    atomic_write_text(stale, "")
+    config = Config(book_id="t", cache_dir=tmp_path, chapters_only=[1])
+    s03_chapters.run(config, chapters[:1])
+    assert stale.exists()

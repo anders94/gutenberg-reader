@@ -40,6 +40,27 @@ def run(config: Config, chapters: list[ChapterInfo]) -> dict[int, Path]:
     # span, as chapter 2 of the corrected twenty.
     manifest = read_json(_manifest_path(config)) if _manifest_path(config).exists() else {}
 
+    # A structure that changed leaves the old split's files behind: PG 37106
+    # was cut into 69 chapters once, then correctly into 47, and chapters 48
+    # to 69 (one of them empty, one a copy of chapter 28) stayed on disk and in
+    # the manifest for two months. Nothing downstream reads them by number,
+    # but anything that globs the directory — the narrator-withholding
+    # measure did — counts text twice. A full run owns the directory; a
+    # --chapters run sees only its slice and must not prune the rest. Done
+    # before the all-complete shortcut, which is the state a stale book is in.
+    if not config.chapters_only:
+        current = {str(ch.number) for ch in chapters}
+        stale = [k for k in manifest if k not in current]
+        for k in stale:
+            del manifest[k]
+            path = chapter_file(stage_dir, int(k), ".txt")
+            if path.exists():
+                path.unlink()
+            if config.verbose:
+                console.print(f"[dim]Stage 03: removed stale chapter {k} from an earlier structure[/dim]")
+        if stale:
+            atomic_write_json(_manifest_path(config), manifest)
+
     def cached_ok(ch: ChapterInfo, path: Path) -> bool:
         return (
             stage_complete(path)

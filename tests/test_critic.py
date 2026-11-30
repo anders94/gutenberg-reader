@@ -855,3 +855,17 @@ def test_a_chapter_is_re_attributed_once_not_on_every_resume(tmp_path):
     assert cached["report"]["second_pass"] and cached["report"]["overall_quality"] == 0.5
     assert cached["chapter"]["segments"][0]["speaker"] == "Pip"
     assert CriticReport.from_dict(cached["report"]).second_pass
+
+
+def test_the_withholding_measure_reads_only_the_manifests_chapters(tmp_path):
+    """Leftovers of an earlier split (PG 37106's chapters 48-69) sat in the
+    directory and were counted as text."""
+    from gutenberg_reader.cache import atomic_write_json
+    from gutenberg_reader.stages import s05_segments
+    cfg = Config(book_id="x", cache_dir=str(tmp_path))
+    stage3 = cfg.stage_dir(3)
+    stage3.mkdir(parents=True, exist_ok=True)
+    (stage3 / "chapter-01.txt").write_text('"Indeed," said Elizabeth. ' + "word " * 200, encoding="utf-8")
+    (stage3 / "chapter-02.txt").write_text("word " * 5000, encoding="utf-8")   # stale, unlisted
+    atomic_write_json(stage3 / "manifest.json", {"1": {"start_line": 1, "end_line": 2, "format": 1}})
+    assert s05_segments._decide_withholding(cfg, {1: stage3 / "chapter-01.txt"}, "Jane Eyre") is False

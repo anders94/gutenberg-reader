@@ -85,7 +85,15 @@ def _decide_withholding(
         return bool(config.withhold_narrator)
     if not narrator_name:
         return False
-    chapters = sorted(config.stage_dir(3).glob("*.txt"))
+    # The chapters the current structure names, not every file in the
+    # directory: an earlier split's leftovers would be counted as text.
+    manifest_path = config.stage_dir(3) / "manifest.json"
+    if manifest_path.exists():
+        listed = sorted(int(k) for k in read_json(manifest_path))
+        chapters = [p for p in (chapter_file(config.stage_dir(3), n, ".txt") for n in listed)
+                    if p.exists()]
+    else:
+        chapters = sorted(config.stage_dir(3).glob("*.txt"))
     body = ("\n".join(p.read_text(encoding="utf-8") for p in chapters)
             if chapters
             else "\n".join(read_text(p) for p in chapter_paths.values()))
