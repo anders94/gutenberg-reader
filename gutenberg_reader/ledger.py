@@ -80,7 +80,7 @@ NOT_A_PERSON = "NOT A PERSON"
 # canonical name, and never a given name to compose one from.
 _ROLE_WORD_RE = re.compile(
     r"^(?:mother|father|mamma|mama|papa|marmee|grandfather|grandmother|grandpa|"
-    r"grandma|granny|uncle|aunt|auntie|sister|brother|cousin|nurse|cook|doctor|"
+    r"grandma|granny|uncle|aunt|auntie|aunty|sister|brother|cousin|nurse|cook|doctor|"
     r"professor|captain|colonel|major|general|master|mistress|madam|madame|"
     r"monsieur|mademoiselle|sir|lady|lord|miss|mr|mrs|ms|dr|mme|mlle|m|st|"
     r"the|old|young|little|poor|dear)$",
@@ -117,8 +117,8 @@ _TITLE_TOKENS = frozenset({
     "mr", "mrs", "ms", "miss", "master", "sir", "lady", "lord", "dr", "st",
     "mme", "mlle", "m", "madame", "monsieur", "signor", "signora", "count",
     "countess", "baron", "baroness", "captain", "colonel", "major", "general",
-    "professor", "prof", "doctor", "aunt", "uncle", "cousin", "father",
-    "mother", "brother", "sister", "old", "young", "little", "the",
+    "professor", "prof", "doctor", "aunt", "auntie", "aunty", "uncle", "cousin",
+    "father", "mother", "brother", "sister", "old", "young", "little", "the",
 })
 
 
@@ -491,7 +491,8 @@ def candidate_names(person: Person) -> list[str]:
     """
     forms = [person.name, *person.forms]
     seen: dict[str, str] = {}
-    proper = [f for f in forms if is_name_like(f) and not is_role_form(f) and _strong(f)]
+    proper = [f for f in forms if is_name_like(f) and not is_role_form(f)
+              and _strong(f) and _is_bare_name(f)]
     # Attested multi-word names (and single names) as they stand.
     for f in sorted(proper, key=lambda f: (-len(_strong(f)), -len(f))):
         seen.setdefault(form_key(f), " ".join(f.split()))
@@ -502,8 +503,11 @@ def candidate_names(person: Person) -> list[str]:
     families: list[str] = []
 
     def name_words(f: str) -> list[str]:
+        # A lowercase word is never a name word: "timid Beth" has one name
+        # in it, not a given name and a family name ("Elizabeth Beth").
         strong = _strong(f)
-        return [w for w in f.split() if w.strip(".,;:!?’'\"").lower() in strong]
+        return [w for w in f.split()
+                if w[:1].isupper() and w.strip(".,;:!?’'\"").lower() in strong]
 
     for f in proper:
         words = name_words(f)
@@ -519,6 +523,11 @@ def candidate_names(person: Person) -> list[str]:
         # Victorian habit, so a titled single word that is also attested as
         # this person's given name is not their family name.
         if len(words) == 1 and words[0].lower() in given_keys:
+            continue
+        # "Topsy-turvy Jo", "Aunty Beth": the last word of a form that is
+        # this person's own given name is not a family name either, or
+        # "Josephine Jo" and "Bethy Beth" get composed.
+        if words[-1].lower() in given_keys:
             continue
         if words[-1] not in families:
             families.append(words[-1])
@@ -540,10 +549,38 @@ def candidate_names(person: Person) -> list[str]:
         if n >= 2:
             return 1
         return 2
-    out = list(seen.values())
+    out = [_listing_case(c) for c in seen.values()]
     best = min((tier(c) for c in out), default=2)
     out = [c for c in out if tier(c) == best]
     return out[:CANDIDATE_MAX]
+
+
+def _is_bare_name(form: str) -> bool:
+    """A form that is only a name: every name word capitalised and none of
+    them a describing word. "timid Beth", "my boy Teddy", "faithful Hannah"
+    and "MY DEAR MENTOR" are what the text calls a person, and legitimate
+    forms, but not names to list them under or to build one from."""
+    for w in form.split():
+        t = w.strip(".,;:!?’'\"“”()").lower()
+        if not t or t in _TITLE_TOKENS or t in text_utils._WEAK_NAME_TOKENS:
+            continue
+        if not w[:1].isupper() or t in _NOT_A_NAME:
+            return False
+    return True
+
+
+def _listing_case(name: str) -> str:
+    """A name as a cast list prints it. A letter's signature is set in
+    capitals — "AMY CURTIS MARCH" — and is still the fullest name the book
+    gives; the listing is "Amy Curtis March". Initials ("A. S.") and words
+    already in mixed case are left alone."""
+    return " ".join(w.capitalize() if w.isupper() and len(w.strip(".")) > 1 else w
+                    for w in name.split())
+
+
+def attested_names(person: Person) -> set[str]:
+    """Keys of the forms the text writes for this person, the name included."""
+    return {form_key(f) for f in [person.name, *person.forms]}
 
 
 # ── Resolution ───────────────────────────────────────────────────────────────
@@ -879,7 +916,8 @@ def _settle_names(ledger: Ledger, chapter: int, touched: set[str], config, clien
         cands = candidate_names(person)
         if not cands or all(form_key(c) == form_key(person.name) for c in cands):
             continue
-        if len(cands) == 1:
+        attested = attested_names(person)
+        if len(cands) == 1 and form_key(cands[0]) in attested:
             # One attested name and it is not the one they are listed under
             # ("Mother" whose only proper form is "Mrs. March"): no judgment
             # to ask for.
@@ -887,6 +925,12 @@ def _settle_names(ledger: Ledger, chapter: int, touched: set[str], config, clien
                 ledger.rename(name, cands[0])
                 log.append(f"ch{chapter}: {name!r} is listed as {cands[0]!r}")
             continue
+        # A composed candidate is a construction, even when it is the only
+        # one: "Croaker" + "Miss Crocker" composes "Croaker Crocker", and
+        # "Hummels" + "Mrs. Hummel" composes "Hummels Hummel". The model
+        # sees the dossier and may keep the name as listed instead.
+        if form_key(name) not in {form_key(c) for c in cands}:
+            cands = [*cands, name]
         options[name] = cands
     if not options:
         return log

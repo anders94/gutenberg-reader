@@ -356,3 +356,49 @@ def test_the_second_look_is_asked_only_about_known_person_verdicts():
     check = next(c for k, c in client.calls if k == "check")
     assert check["forms"] == ["Meggy"]
     assert led.owner_at("Meggy", 3) == "Margaret March"
+
+
+# ── What the first live run named badly ──────────────────────────────────────
+
+def test_a_lowercase_word_is_not_a_name_word():
+    # "timid Beth" is one name with an adjective, not "Elizabeth" + "Beth".
+    p = L.Person(name="Beth", forms=["Elizabeth", "timid Beth", "Bethy", "LITTLE BETH"])
+    cands = L.candidate_names(p)
+    assert "Elizabeth Beth" not in cands and "timid Beth" not in cands
+    assert "Elizabeth" in cands and "Beth" in cands
+
+
+def test_a_described_form_is_never_a_listing_name():
+    p = L.Person(name="Laurie", forms=["my boy Teddy", "Theodore Laurence", "MY DEAR MENTOR"])
+    cands = L.candidate_names(p)
+    assert "Theodore Laurence" in cands and "Laurie Laurence" in cands
+    assert not any("Teddy" in c or "Mentor" in c for c in cands)
+
+
+def test_a_persons_own_given_name_is_not_a_family_name():
+    p = L.Person(name="Jo", forms=["Josephine", "TOPSY-TURVY JO", "Aunty Beth", "Jo March"])
+    cands = L.candidate_names(p)
+    assert "Josephine Jo" not in cands and "Josephine Beth" not in cands
+    assert "Josephine March" in cands
+
+
+def test_a_signature_in_capitals_is_listed_in_mixed_case():
+    p = L.Person(name="Amy", forms=["AMY CURTIS MARCH", "Amy March", "A. S."])
+    cands = L.candidate_names(p)
+    assert "Amy Curtis March" in cands and "AMY CURTIS MARCH" not in cands
+
+
+def test_a_composed_lone_candidate_is_asked_about_not_assumed():
+    """"Croaker" + "Miss Crocker" composes "Croaker Crocker". One candidate,
+    but a construction: the model sees the dossier and may keep the name."""
+    led = L.Ledger()
+    led.add_person("Croaker", ["Miss Crocker"], "a gossipy old spinster.", 1)
+    client = _Client(names={"Croaker": "Croaker"})
+    L._settle_names(led, 1, {"Croaker"}, _cfg(), client)
+    assert client.calls == [("names", {"Croaker": ["Croaker Crocker", "Croaker"]})]
+    assert "Croaker" in led.people and "Croaker Crocker" not in led.people
+
+    # Chosen, it is a rename like any other.
+    client = _Client(names={"Croaker": "Croaker Crocker"})
+    L._settle_names(led, 1, {"Croaker"}, _cfg(), client)
+    assert led.current("Croaker") == "Croaker Crocker"

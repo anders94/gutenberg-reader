@@ -882,7 +882,11 @@ itself uses for that person. Choose the fullest FORMAL proper name:
   "Aunt March"); a given name alone only when no surname is known;
 - never a nickname, a role word, an initial, or a married name when a
   formal name is available; the maiden name stays the listing and the
-  married name is one of their forms.
+  married name is one of their forms;
+- a candidate assembled from parts can be wrong — a nickname joined to a
+  surname ("Croaker Crocker"), a family's name doubled ("Hummels Hummel").
+  When no candidate is a real formal name, keep the name they are listed
+  under now (it is offered among the candidates).
 
 Respond ONLY with JSON: {"names": {"<person as listed>": "<chosen candidate>", ...}}"""
 
@@ -891,7 +895,8 @@ def canonical_name_user(options: dict[str, tuple[str, list[str]]]) -> str:
     blocks = []
     for name, (who, cands) in options.items():
         head = f"{name}" + (f" — {who[:200]}" if who else "")
-        blocks.append(f"{head}\n  candidates: " + " | ".join(cands))
+        shown = [c + " (as listed now)" if c == name else c for c in cands]
+        blocks.append(f"{head}\n  candidates: " + " | ".join(shown))
     return "Choose the listing name for each person:\n\n" + "\n\n".join(blocks)
 
 
