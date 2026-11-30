@@ -69,9 +69,13 @@ console = Console()
 @click.option("--casting/--no-casting", default=True, show_default=True,
               help="Cast the book after assembly: a production block and "
                    "per-character voice specs for downstream TTS")
+@click.option("--performance/--no-performance", default=True, show_default=True,
+              help="After casting, an emotional profile per character and a "
+                   "delivery (emotion, intensity, pace, volume, vocalization, "
+                   "an actor's note) per spoken line")
 @click.option("--force-stage", default=None, type=int, metavar="STAGE",
-              help="Re-run from this stage (1-8; discovery/segmentation/critic share one "
-                   "loop, so 4 and 5 are equivalent; 8 is casting)")
+              help="Re-run from this stage (1-9; discovery/segmentation/critic share one "
+                   "loop, so 4 and 5 are equivalent; 8 is casting, 9 is performance)")
 @click.option("--chapters", default=None, help="Process only these chapters (e.g. 1,2,5)")
 @click.option("--max-retries", default=3, show_default=True, type=int, help="Max retries per chunk")
 @click.option("-v", "--verbose", is_flag=True, default=False, help="Verbose output")
@@ -98,6 +102,7 @@ def main(
     structure_detector: str,
     accept_structure_warnings: bool,
     casting: bool,
+    performance: bool,
     force_stage: int | None,
     chapters: str | None,
     max_retries: int,
@@ -143,6 +148,7 @@ def main(
         structure_detector=structure_detector,
         accept_structure_warnings=accept_structure_warnings,
         casting=casting,
+        performance=performance,
         force_stage=force_stage,
         chapters_only=chapters_only,
     )

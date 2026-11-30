@@ -747,6 +747,121 @@ def _tag_directions(segments: list[dict], i: int) -> tuple[str | None, str | Non
     return backward, forward
 
 
+# ── The author's own delivery directions ─────────────────────────────────────
+
+# Speech verbs that say someone spoke and nothing about how. Stored as cues
+# all the same (cheap, deterministic), but not evidence of a manner.
+NEUTRAL_VERBS = frozenset({
+    "said", "replied", "answered", "asked", "returned", "added", "continued",
+    "began", "observed", "remarked", "spoke", "told", "repeated", "resumed",
+    "inquired", "enquired", "pursued", "concluded", "responded", "rejoined",
+    "called", "addressed",
+})
+
+# -ly words that are not adverbs of manner, met in the tags of the library.
+_NOT_MANNER = frozenset({
+    "only", "early", "family", "presently", "immediately", "nearly", "really",
+    "chiefly", "evidently", "lively", "melancholy", "likely", "lovely", "ugly",
+    "holy", "reply", "apply", "supply", "merely", "finally", "suddenly",
+    "hardly", "scarcely", "usually", "generally", "exactly", "certainly",
+    "probably", "possibly", "actually", "simply", "directly", "instantly",
+    "shortly", "lately", "daily", "nightly", "wholly", "fully", "partly",
+})
+# A new clause after the verb is no longer the tag's own manner: "he said as
+# he turned hungrily on the simple fare" is not "said hungrily".
+_CLAUSE_BREAK = frozenset({"as", "and", "while", "but", "when", "who", "which",
+                           "that", "then", "till", "until", "because", "though"})
+_ADVERB_AFTER = 4
+_ADVERB_BEFORE = 2
+_MANNER_RE = re.compile(
+    r"\b(?:in|with) (?:(?:a|an|the|his|her|their|my|its) )?"
+    r"(?:[a-z][a-z\-]* ){0,3}?"
+    r"(?:tone|voice|whisper|manner|air|accent|laugh|sigh|smile|frown|shudder|"
+    r"sob|groan|sneer|gasp|drawl|growl|giggle|chuckle|shriek|scream|yawn|"
+    r"tones|undertone)\b"
+)
+
+
+def _manner_adverb(tokens: list[str]) -> str | None:
+    for raw in tokens:
+        word = raw.strip(".,;:!?’'\"“”()—-")
+        if not word:
+            continue
+        low = word.lower()
+        if low in _CLAUSE_BREAK:
+            return None
+        if (low.endswith("ly") and len(low) >= 5 and low not in _NOT_MANNER
+                and not word[:1].isupper()):
+            return low
+        if raw.rstrip().endswith((".", ";", "!", "?")):
+            return None
+    return None
+
+
+def tag_cue_parts(sentence: str, introducing: bool = False) -> tuple[str, str, str] | None:
+    """(verb, adverb, manner phrase) of a tag sentence; "" where absent.
+
+    "cried his wife, impatiently." -> ("cried", "impatiently", "")
+    "Meg said in an altered tone,—" -> ("said", "", "in an altered tone")
+    A tag that follows speech leads with its verb; one that introduces speech
+    ends with it ("Nobody spoke for a minute; then Meg said in an altered
+    tone,—" is "said", not "spoke"). The adverb is looked for within a few
+    words of the verb, not across the sentence: the action after a tag ("as
+    he turned hungrily on the simple fare") describes the eater, not the
+    speech.
+    """
+    matches = list(SPEECH_VERB_RE.finditer(sentence))
+    if not matches:
+        return None
+    m = matches[-1] if introducing else matches[0]
+    verb = m.group(1).lower()
+    before = sentence[:m.start()].split()
+    after = sentence[m.end():].split()
+    adverb = (_manner_adverb(after[:_ADVERB_AFTER])
+              or _manner_adverb(list(reversed(before[-_ADVERB_BEFORE:]))) or "")
+    # The manner phrase, like the adverb, belongs to the verb only when it
+    # is next to it: "said Jo, examining the heels of her shoes in a
+    # gentlemanly manner" describes the shoes.
+    manner = ""
+    for m2 in _MANNER_RE.finditer(sentence, m.end()):
+        if len(sentence[m.end():m2.start()].split()) < _ADVERB_AFTER:
+            manner = m2.group(0)
+        break
+    return verb, adverb, manner
+
+
+def format_cue(parts: tuple[str, str, str]) -> str:
+    return " ".join(p for p in parts if p)
+
+
+def tag_cue_details(segments: list[dict]) -> dict[int, tuple[str, str, str]]:
+    """The author's direction for each dialogue segment that has one:
+    {dialogue index: (verb, adverb, manner)}, from the adjacent tag, with the
+    same adjacency rules the speaker anchors use.
+
+    Only lines the text itself attributes (evidence "tag"/"tag-resolved")
+    take a cue: "Nobody spoke for a minute" leads with a speech verb and sits
+    after a quote, and is a tag for nobody.
+    """
+    out: dict[int, tuple[str, str, str]] = {}
+    for i in range(len(segments)):
+        backward, forward = _tag_directions(segments, i)
+        if backward is not None and is_tag_evidence(segments[i - 1].get("evidence")):
+            parts = tag_cue_parts(backward)
+            if parts:
+                out[i - 1] = parts
+        if forward is not None and is_tag_evidence(segments[i + 1].get("evidence")):
+            parts = tag_cue_parts(forward, introducing=True)
+            if parts:
+                out.setdefault(i + 1, parts)
+    return out
+
+
+def tag_cues(segments: list[dict]) -> dict[int, str]:
+    """{dialogue index: "cried impatiently"} — tag_cue_details, formatted."""
+    return {i: format_cue(p) for i, p in tag_cue_details(segments).items()}
+
+
 def _is_attribution_narration(seg: dict) -> bool:
     """Return True if this narration segment could be a speech attribution tag.
 

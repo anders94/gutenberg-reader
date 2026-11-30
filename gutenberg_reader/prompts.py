@@ -927,3 +927,129 @@ entry per item:
 
 def identity_check_user(chapter: int, items: str) -> str:
     return f"Chapter {chapter}. Proposed identifications to check:\n\n{items}"
+
+
+# ── Performance: emotional profiles and per-line delivery ────────────────────
+
+def _performance_shapes() -> tuple[str, str]:
+    """The two JSON shapes, built from the vocabulary so every enum value the
+    schema allows is one the prompt has shown (see _VOICE_SHAPE for why)."""
+    from gutenberg_reader import performance as P
+
+    profile = (
+        '{"profiles": [{"name": "<Character>", '
+        f'"expressiveness": {P.quoted(P.EXPRESSIVENESS)}, '
+        '"baseline": "<EMOTION>", '
+        f'"energy": {P.quoted(P.ENERGIES)}, '
+        '"typical_emotions": ["<EMOTION>", "<EMOTION>"], '
+        f'"confidence": {P.quoted(P.CONFIDENCES)}, '
+        f'"basis": {P.quoted(P.BASES)}, '
+        '"summary": "<text>", "tells": "<text>", "arc": "<text or empty>"}]}'
+    )
+    delivery = (
+        '{"deliveries": [{"index": <segment number>, "emotion": "<EMOTION>", '
+        f'"intensity": {P.quoted(P.INTENSITIES)}, '
+        f'"pace": {P.quoted(P.PACES)}, '
+        f'"volume": {P.quoted(P.VOLUMES)}, '
+        f'"vocalization": {P.quoted(P.VOCALIZATIONS)}, '
+        '"direction": "<text>"}]}'
+    )
+    return profile, delivery
+
+
+def performance_profiles_system() -> str:
+    from gutenberg_reader import performance as P
+
+    shape, _ = _performance_shapes()
+    return f"""You are the director of an unabridged audiobook, preparing the cast. For
+each character listed you write an emotional profile: how they usually carry
+themselves in speech, so that each of their lines can later be delivered in
+character. You are given the book, who the character is, how much they speak,
+the author's own stage directions on their lines (the speech verbs, adverbs
+and manner phrases of the attribution tags, counted) and sample lines from
+across the book.
+
+- expressiveness: how much of what they feel reaches the voice. "restrained"
+  (a Mr. Darcy), "measured", "expressive", "exaggerated" (a Mrs. Bennet,
+  prone to make much of everything).
+- baseline: the emotion they rest in when nothing moves them.
+- energy: their usual vocal energy.
+- typical_emotions: two to four states they are most often in, most often first.
+- confidence and basis: known_work when you know the character from the book
+  itself; otherwise inferred_from_text, and say so honestly in confidence.
+- summary: one sentence of demeanor a performer holds in mind.
+- tells: how feeling shows in their speech ("goes quiet and formal when hurt",
+  "exclaims and exaggerates when pleased").
+- arc: how their manner changes over the book, in one sentence, or "" if it
+  does not.
+
+EMOTIONS (use these words exactly):
+{P.glossary()}
+
+Respond ONLY with JSON of exactly this shape, one entry per character, every
+field present:
+{shape}"""
+
+
+def performance_profiles_user(
+    title: str, author: str, casting_notes: str, character_blocks: list[str],
+) -> str:
+    notes = casting_notes or "(none)"
+    return (
+        f"Title: {title}\nAuthor: {author}\nProduction notes: {notes}\n\n"
+        f"Characters to profile:\n\n" + "\n\n".join(character_blocks)
+    )
+
+
+def performance_delivery_system() -> str:
+    from gutenberg_reader import performance as P
+
+    _, shape = _performance_shapes()
+    return f"""You are the director of an unabridged audiobook, giving each line of
+dialogue its delivery. You receive a numbered run of a chapter's segments —
+narration and dialogue in order, each dialogue line with its speaker — and,
+before it, the speakers in this run with their emotional profiles. Lines
+marked [DELIVERY] need a delivery; [CONTEXT] and unmarked lines are there for
+continuity only.
+
+Decide each marked line from, in this order of authority:
+1. The author's direction in the adjacent narration — a speech verb
+   ("sighed", "muttered", "cried"), an adverb ("impatiently"), a manner
+   phrase ("in an altered tone", "with a little sigh"). This is hard
+   evidence; never contradict it.
+2. The line itself: what is said, an exclamation or a question, a sentence
+   broken off with a dash.
+3. The scene: what was just said to the speaker, what has just happened.
+4. The speaker's profile: when nothing in the scene moves them, they are at
+   their baseline, played with their usual expressiveness. A speaker marked
+   Unknown has no profile; judge from the line and the scene.
+
+- emotion: the closest of EMOTIONS. "neutral" is a real answer for a plain
+  remark; do not dramatise an exchange of information.
+- intensity: how strongly the line is played. An exaggerated character runs
+  high; a restrained one rarely does, even when angry.
+- pace and volume are relative to THIS speaker's own normal: "normal" unless
+  the line calls for otherwise. A whisper is "whisper"; a line the text
+  says is shouted is "shout".
+- vocalization: a non-speech sound that belongs with the line — the "sigh"
+  of "sighed Meg", the "laugh" of "laughed Jo" — or "none".
+- direction: one playable actor's note of at most twelve words on HOW the
+  line is voiced, adding what the enums cannot ("clipped, holding back
+  tears"; "half to herself"; "rising to a wail on the last word"). Not the
+  narration's words, not what the speaker is doing with their hands, not
+  the speaker's name, not a paraphrase of the emotion.
+
+EMOTIONS (use these words exactly):
+{P.glossary()}
+
+Respond ONLY with JSON of exactly this shape, one entry per [DELIVERY] line in
+order, every field present:
+{shape}"""
+
+
+def performance_delivery_user(title: str, speaker_lines: list[str], listing: str) -> str:
+    speakers = "\n".join(speaker_lines) if speaker_lines else "  (none)"
+    return (
+        f"Chapter: {title}\n\nSpeakers in this run:\n{speakers}\n\n"
+        f"Give the delivery of the [DELIVERY] lines:\n\n{listing}"
+    )

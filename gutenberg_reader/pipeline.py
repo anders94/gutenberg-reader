@@ -16,6 +16,7 @@ from gutenberg_reader.stages import (
     s05_segments,
     s07_assemble,
     s08_casting,
+    s09_performance,
 )
 
 console = Console()
@@ -61,7 +62,7 @@ def run_pipeline(config: Config) -> Path:
         )
 
     # Set up stage dirs
-    for stage_num in range(1, 9):
+    for stage_num in range(1, 10):
         config.stage_dir(stage_num).mkdir(parents=True, exist_ok=True)
 
     # ── Stage 01: Download ────────────────────────────────────────────────────
@@ -147,8 +148,14 @@ def run_pipeline(config: Config) -> Path:
             narrator_name=discovery.narrator_name,
         )
 
-    # Install after casting, so the library never carries an uncast copy of a
-    # book that was about to be cast.
+    # Then how every line is spoken, with the cast in hand. A fragment run
+    # is not performed either: the profiles would rest on partial evidence.
+    if config.performance and not config.chapters_only:
+        _log_stage(9, "Performance", config)
+        s09_performance.run(config, client, out_path)
+
+    # Install after casting and performance, so the library never carries a
+    # copy of a book that was about to be enriched.
     s07_assemble._install_to_library(config, out_path)
 
     elapsed = time.time() - start_time

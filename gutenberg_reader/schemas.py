@@ -571,3 +571,92 @@ def identity_check_schema(forms: list[str]) -> dict:
         "required": ["checks"],
         "additionalProperties": False,
     }
+
+
+# ── Performance: emotional profiles and per-line delivery ────────────────────
+
+def profiles_schema(char_names: list[str]) -> dict:
+    """An emotional profile per character of one batch.
+
+    Every closed attribute is an enum from performance.py — the renderer
+    switches on these values, and the model cannot invent one. Free text
+    last (summary, tells, arc), after every enum: a model that has written
+    the enums and closes the object early would stall against them.
+    """
+    from gutenberg_reader import performance as P
+
+    names = [*dict.fromkeys(char_names)]
+    return {
+        "type": "object",
+        "properties": {
+            "profiles": {
+                "type": "array",
+                "minItems": len(names),
+                "maxItems": len(names),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "enum": names},
+                        "expressiveness": {"type": "string", "enum": P.EXPRESSIVENESS},
+                        "baseline": {"type": "string", "enum": P.EMOTIONS},
+                        "energy": {"type": "string", "enum": P.ENERGIES},
+                        "typical_emotions": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "items": {"type": "string", "enum": P.EMOTIONS},
+                        },
+                        "confidence": {"type": "string", "enum": P.CONFIDENCES},
+                        "basis": {"type": "string", "enum": P.BASES},
+                        "summary": {"type": "string"},
+                        "tells": {"type": "string"},
+                        "arc": {"type": "string"},
+                    },
+                    "required": ["name", "expressiveness", "baseline", "energy",
+                                 "typical_emotions", "confidence", "basis",
+                                 "summary", "tells", "arc"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["profiles"],
+        "additionalProperties": False,
+    }
+
+
+def deliveries_schema(first: int, last: int, count: int) -> dict:
+    """A delivery per flagged line of one chunk.
+
+    index is bounded to the chunk, so an answer about a neighbouring line is
+    structurally impossible; the array is pinned to the chunk's length. The
+    free-text direction comes last.
+    """
+    from gutenberg_reader import performance as P
+
+    return {
+        "type": "object",
+        "properties": {
+            "deliveries": {
+                "type": "array",
+                "minItems": count,
+                "maxItems": count,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer", "minimum": first, "maximum": last},
+                        "emotion": {"type": "string", "enum": P.EMOTIONS},
+                        "intensity": {"type": "string", "enum": P.INTENSITIES},
+                        "pace": {"type": "string", "enum": P.PACES},
+                        "volume": {"type": "string", "enum": P.VOLUMES},
+                        "vocalization": {"type": "string", "enum": P.VOCALIZATIONS},
+                        "direction": {"type": "string"},
+                    },
+                    "required": ["index", "emotion", "intensity", "pace",
+                                 "volume", "vocalization", "direction"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["deliveries"],
+        "additionalProperties": False,
+    }

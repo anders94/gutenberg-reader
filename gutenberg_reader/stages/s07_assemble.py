@@ -23,7 +23,9 @@ console = Console()
 
 # 1.1.0: output may carry a "production" block and per-character voice specs
 # (stage 08 casting).
-PIPELINE_VERSION = "1.1.0"
+# 1.2.0: characters may carry "emotional_profile" and dialogue segments
+# "delivery" (stage 09 performance); segments carry "candidates".
+PIPELINE_VERSION = "1.2.0"
 
 
 def _output_path(config: Config) -> Path:

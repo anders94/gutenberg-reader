@@ -58,6 +58,10 @@ class Config:
     # the half of this project's stated purpose ("so TTS engines can apply
     # per-character voices automatically") that lives after assembly.
     casting: bool = True
+    # On by default: an emotional profile per character and a delivery per
+    # spoken line, for a TTS that can play a line angry or tender. Cached per
+    # chapter, so a resumed run pays nothing.
+    performance: bool = True
     processing_timeout: float = 300.0
     judgment_timeout: float = 1800.0
 
@@ -89,6 +93,7 @@ class Config:
             6: base / "06-critic",
             7: base / "07-final",
             8: base / "08-casting",
+            9: base / "09-performance",
         }
 
     def stage_dir(self, stage: int) -> Path:

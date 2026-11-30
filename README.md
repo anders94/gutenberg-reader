@@ -93,7 +93,9 @@ gutenberg-reader BOOK_ID [OPTIONS]
 | `--chunk-size N` | `1000` | Words per LLM attribution window |
 | `--critic` | on | Run the Stage 06 LLM critic pass (most useful with a larger `--validator` model); `--no-critic` to skip |
 | `--cast-review` | on | At assembly, for a cast built without the ledger: merge entries that are one person, decide who owns an alias two entries claim, and re-anchor tag-backed lines against the result. The ledger's cast is final and is not reviewed; `--no-cast-review` to skip |
-| `--force-stage N` | — | Re-run from stage N (1–7) forward, discarding cached results from that stage on |
+| `--casting` | on | After assembly, a production block and per-character voice specs for downstream TTS; `--no-casting` to skip |
+| `--performance` | on | After casting, an emotional profile per character and a delivery per spoken line (see [Performance](#performance)); `--no-performance` to skip |
+| `--force-stage N` | — | Re-run from stage N (1–9) forward, discarding cached results from that stage on. `--force-stage 9` re-asks every delivery and, decoding being greedy but not bit-reproducible, rewrites most of the library file |
 | `--chapters N[,N,…]` | — | Process only specific chapter numbers (e.g. `1,2,5`) |
 | `--max-retries N` | `3` | Max LLM retries per attribution window |
 | `-v / --verbose` | off | Show per-stage progress and correction details |
@@ -270,9 +272,64 @@ may overrule them. A listener checking a book's attribution can start with the
 
 ---
 
+### Performance
+
+A full-featured TTS engine can play a line angry or tender, whispered or
+shouted, with a sigh before it. Stage 09 gives it the direction. Every
+speaking character carries an `emotional_profile`:
+
+```json
+"emotional_profile": {
+  "expressiveness": "expressive",
+  "baseline": "cheerful",
+  "energy": "high",
+  "typical_emotions": ["excited", "irritated", "tender"],
+  "confidence": "high",
+  "basis": "known_work",
+  "summary": "Blunt and quick; what she feels goes straight into the voice.",
+  "tells": "Slang and exclamations when pleased; gruff when moved.",
+  "arc": "Softens after Beth's illness.",
+  "author_cues": {"said": 240, "cried": 61, "impatiently": 9}
+}
+```
+
+`expressiveness` (`restrained`, `measured`, `expressive`, `exaggerated`) is
+how much of what a character feels reaches the voice — a Mr. Darcy against a
+Mrs. Bennet. `author_cues` counts the author's own stage directions on their
+lines: the speech verbs, adverbs and manner phrases of the attribution tags.
+
+Every spoken dialogue segment carries a `delivery` (narration, citations,
+headings and lines whose window failed carry `null`):
+
+```json
+"delivery": {
+  "emotion": "irritated",
+  "intensity": "medium",
+  "pace": "normal",
+  "volume": "normal",
+  "vocalization": "none",
+  "direction": "grumbling, half to herself",
+  "cue": "grumbled"
+}
+```
+
+| Field | Values |
+|-------|--------|
+| `emotion` | `neutral` `calm` `tender` `cheerful` `amused` `playful` `excited` `confident` `sad` `regretful` `anxious` `afraid` `angry` `irritated` `scornful` `bitter` `surprised` `puzzled` `pleading` `stern` `solemn` `sarcastic` `weary` `resolute` `thoughtful` |
+| `intensity` | `low` `medium` `high` — how strongly the line is played |
+| `pace`, `volume` | `slower` `normal` `faster`; `whisper` `quiet` `normal` `loud` `shout` — relative to this speaker's own normal (the voice spec's `pace` is the absolute) |
+| `vocalization` | `none` `laugh` `sigh` `sob` `gasp` `groan` `scoff` — a non-speech sound that belongs with the line |
+| `direction` | One actor's note, a dozen words at most |
+| `cue` | The author's direction from the adjacent tag, deterministic (`"cried impatiently"`, `"said in an altered tone"`), or `null` |
+
+The model decides each line from the author's cue first, then the line, the
+scene, and the speaker's profile. Unknown lines are judged from the line and
+the scene alone. `statistics.performance` reports coverage and any windows
+that failed every retry; the next run asks again about those.
+
 ## Pipeline stages
 
-The pipeline runs in 7 stages. Each stage writes to `cache/<book_id>/0N-<name>/` and is skipped on subsequent runs if its output already exists.
+The pipeline runs in 9 stages. Each stage writes to `cache/<book_id>/0N-<name>/` and is skipped on subsequent runs if its output already exists.
 
 | Stage | Name | Description |
 |-------|------|-------------|
@@ -284,6 +341,7 @@ The pipeline runs in 7 stages. Each stage writes to `cache/<book_id>/0N-<name>/`
 | 06 | Critic | LLM review of each chapter's speaker labels (runs inside the stage 05 loop) |
 | 07 | Assembly | Merges all chapters into the final JSON |
 | 08 | Casting | LLM production notes and per-character voice specs for downstream TTS |
+| 09 | Performance | An emotional profile per speaking character (validator model), then a delivery per spoken line (processing model, in windows): emotion, intensity, pace, volume, vocalization and an actor's note, with the author's own direction from the tag beside it |
 
 ### Resume and force-rerun
 
@@ -294,6 +352,9 @@ To reprocess from a specific stage:
 ```bash
 # Regenerate final JSON only
 gutenberg-reader 1342 --force-stage 7
+
+# Redo the emotional profiles and deliveries only
+gutenberg-reader 1342 --force-stage 9
 
 # Re-run critic pass and reassemble
 gutenberg-reader 1342 --force-stage 6
@@ -314,7 +375,8 @@ cache/
     ├── 05-segments/     chapter-01.json … chapter-61.json
     ├── 06-critic/       chapter-01.json … chapter-61.json
     ├── 07-final/        1342.json
-    └── 08-casting/      casting.json
+    ├── 08-casting/      casting.json
+    └── 09-performance/  profiles.json, chapter-01.json … chapter-61.json
 ```
 
 ---
