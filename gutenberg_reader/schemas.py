@@ -489,3 +489,58 @@ def cast_review_schema(names: list[str], conflicts: dict[str, list[str]]) -> dic
         "required": ["merges", "alias_owners"],
         "additionalProperties": False,
     }
+
+
+# ── Identity ledger (ledger.py) ───────────────────────────────────────────────
+
+def identity_schema(forms: list[str], known_names: list[str]) -> dict:
+    """One verdict per unknown form. "form" is constrained to the forms asked
+    about; "refers_to" to the known people, the other forms, and the two
+    sentinels. Reason precedes verdict so the verdict can follow from it."""
+    from gutenberg_reader.ledger import NEW_PERSON, NOT_A_PERSON
+
+    forms = [*dict.fromkeys(forms)]
+    targets = [*dict.fromkeys([*known_names, *forms, NEW_PERSON, NOT_A_PERSON])]
+    return {
+        "type": "object",
+        "properties": {
+            "forms": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": len(forms),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "form": {"type": "string", "enum": forms},
+                        "reason": {"type": "string"},
+                        "refers_to": {"type": "string", "enum": targets},
+                        "who": {"type": "string"},
+                    },
+                    "required": ["form", "reason", "refers_to", "who"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["forms"],
+        "additionalProperties": False,
+    }
+
+
+def canonical_name_schema(options: dict[str, list[str]]) -> dict:
+    """A listing name per person, each drawn from that person's own attested
+    candidates — a name the text never supports cannot be chosen."""
+    props = {name: {"type": "string", "enum": [*dict.fromkeys(cands)]}
+             for name, cands in options.items()}
+    return {
+        "type": "object",
+        "properties": {
+            "names": {
+                "type": "object",
+                "properties": props,
+                "required": list(props),
+                "additionalProperties": False,
+            },
+        },
+        "required": ["names"],
+        "additionalProperties": False,
+    }

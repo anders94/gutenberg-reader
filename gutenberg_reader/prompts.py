@@ -51,8 +51,8 @@ def _render_segment_lines(
     return "\n".join(lines)
 
 
-def tag_resolution_system(characters: list[str]) -> str:
-    char_list = "\n".join(f"  - {c}" for c in characters) if characters else "  (none)"
+def tag_resolution_system(characters: list[str], notes: dict[str, str] | None = None) -> str:
+    char_list = render_cast(characters, notes)
     return f"""You are a specialist in literary text analysis.
 
 KNOWN CHARACTERS:
@@ -96,8 +96,8 @@ def tag_resolution_user(
     return f"Resolve the [WHO IS THIS?] attribution tags to character names:\n\n{listing}"
 
 
-def attribution_system(characters: list[str]) -> str:
-    char_list = "\n".join(f"  - {c}" for c in characters) if characters else "  (none)"
+def attribution_system(characters: list[str], notes: dict[str, str] | None = None) -> str:
+    char_list = render_cast(characters, notes)
     return f"""You are a specialist in literary speaker attribution for audiobook production.
 
 KNOWN CHARACTERS:
@@ -159,8 +159,8 @@ def attribution_user(
     return f"Attribute the [NEEDS SPEAKER] dialogue segments:\n\n{listing}"
 
 
-def verify_attribution_system(characters: list[str]) -> str:
-    char_list = "\n".join(f"  - {c}" for c in characters) if characters else "  (none)"
+def verify_attribution_system(characters: list[str], notes: dict[str, str] | None = None) -> str:
+    char_list = render_cast(characters, notes)
     return f"""You are a critical reviewer of speaker attribution for audiobook production.
 
 KNOWN CHARACTERS:
@@ -220,8 +220,8 @@ def verify_attribution_user(
     return f"Independently attribute the [VERIFY] dialogue segments:\n\n{listing}"
 
 
-def tiebreak_system(characters: list[str]) -> str:
-    char_list = "\n".join(f"  - {c}" for c in characters) if characters else "  (none)"
+def tiebreak_system(characters: list[str], notes: dict[str, str] | None = None) -> str:
+    char_list = render_cast(characters, notes)
     return f"""You are the final arbiter of disputed speaker attributions for audiobook production.
 
 KNOWN CHARACTERS:
@@ -270,8 +270,13 @@ def character_discovery_system() -> str:
     return """You are a literary analyst. Your task is to identify all named characters in the provided text.
 
 For each character, provide:
-- Their canonical full name (most formal version used in the text)
-- Any aliases or shortened names used (e.g., "Lizzy" for "Elizabeth Bennet")
+- Their name as the TEXT writes it, in its fullest form that actually appears
+  ("Elizabeth Bennet" if the text says so; "Mr. March" if the text never
+  gives his first name). Never compose a name the text does not write — no
+  "John March" for a father the book calls only "Mr. March".
+- Every other form the text uses for them: nicknames, title and surname,
+  a married name, what children call them (e.g., "Lizzy" for "Elizabeth
+  Bennet")
 - Any pronunciation hints for unusual names
 - The chapter number where they first appear
 
@@ -287,7 +292,9 @@ Respond with valid JSON:
   ]
 }
 
-Be thorough. Include all named characters, even minor ones. Use the most formal version of each name as the canonical name.
+Be thorough. Include all named characters, even minor ones. Every name and
+alias must appear verbatim in the text; forms the text does not use are
+discarded.
 
 CRITICAL: each real person must appear EXACTLY ONCE. Novels refer to the same
 character many ways — "Lucy", "Miss Honeychurch", and "Lucy Honeychurch" are one
@@ -321,8 +328,9 @@ def character_discovery_user(chapters_text: str) -> str:
     return f"Identify all characters in this text:\n\n{chapters_text}"
 
 
-def critic_system(characters: list[str], new_characters: list[str] | None = None) -> str:
-    char_list = "\n".join(f"  - {c}" for c in characters) if characters else "  (none)"
+def critic_system(characters: list[str], new_characters: list[str] | None = None,
+                  notes: dict[str, str] | None = None) -> str:
+    char_list = render_cast(characters, notes)
     roster_section = ""
     roster_json = ""
     if new_characters:
@@ -784,3 +792,101 @@ def cast_review_user(entries: list[dict], conflicts: dict[str, list[str]]) -> st
     else:
         parts.append("No alias is disputed.")
     return "\n\n".join(parts)
+
+
+# ── Identity ledger (ledger.py) ───────────────────────────────────────────────
+
+def render_cast(characters: list[str], notes: dict[str, str] | None = None) -> str:
+    """The KNOWN CHARACTERS block: one line per name, with the forms the text
+    uses for them and a line of who they are when the ledger knows.
+
+    The enum constrains the answer to canonical names; the notes are what let
+    a model reading "Teddy, come here" find "Theodore Laurence" in the list.
+    """
+    if not characters:
+        return "  (none)"
+    lines = []
+    for c in characters:
+        note = (notes or {}).get(c, "")
+        lines.append(f"  - {c}" + (f" — {note}" if note else ""))
+    return "\n".join(lines)
+
+
+def identity_system() -> str:
+    return """You are keeping the cast list of a novel as it is read, chapter by
+chapter. Each person is listed once, under one name, with the other forms the
+text uses for them and a short note on who they are.
+
+You are given the people known so far, and some NAME FORMS from the current
+chapter that the list does not yet contain, each with the passages where it
+appears. For EACH form decide who it refers to in those passages:
+
+- the name of a known person — the form is another way of referring to them.
+  Novels do this constantly: a nickname ("Teddy" for Laurie, "Jo" for
+  Josephine), a formal name for someone known by a nickname, a title and
+  surname ("Mr. Brooke" for John Brooke), a married name ("Mrs. Brooke" is
+  Meg once she has married John Brooke), what a child calls an adult ("Aunt
+  Dodo", "Grandma"), an initial ("Mr. L."), a foreign or pet form ("Fritz"
+  for Friedrich). Use the notes: they say who married whom, who is whose
+  grandfather, what people call each other.
+- another form in this list — two new forms of one new person ("Professor
+  Bhaer" and "Mr. Bhaer" in the chapter that introduces him). Point one at
+  the other.
+- "NEW PERSON" — a person none of the known people can be. Say in "who" who
+  they are: role, relation to known people, what others call them.
+- "NOT A PERSON" — a place, a ship, a book or its author, a historical or
+  biblical figure mentioned in passing, a group, an animal with no lines.
+
+Weigh the passages, not the spelling: a form that shares no words with a
+known name can still be that person, and a form that shares a surname is
+often somebody else (a father and son, a grandfather and grandson, sisters).
+Two people who talk to each other in the same passage are two people.
+
+Write the reason first, then the verdict, and make the verdict FOLLOW the
+reason: if the reason says the form is a nickname, a misspelling, a title or
+another name for a listed person, "refers_to" MUST be that person's listed
+name, copied exactly — never "NEW PERSON". "NEW PERSON" is only for someone
+none of the listed people can be. When several forms in this list are the
+same new person, point the later ones at the first.
+
+"who" is a cast note, not prose: role and relation in under fifteen words
+("the eldest March sister, sixteen"; "Laurie's tutor"; "a schoolmate of
+Amy's"). For a known person it may add one fact the passages establish (a
+marriage, who uses the nickname) or be empty.
+
+Respond ONLY with JSON of exactly this shape, one entry per form:
+{"forms": [{"form": "<form>", "reason": "<brief, from the passages>", "refers_to": "<known person | other form | NEW PERSON | NOT A PERSON>", "who": "<one sentence, or empty>"}]}"""
+
+
+def identity_user(chapter: int, ledger_listing: str, forms_block: str) -> str:
+    return (
+        f"Chapter {chapter}.\n\nKnown people so far:\n{ledger_listing}\n\n"
+        f"NAME FORMS to resolve, with the passages where each appears:\n\n{forms_block}"
+    )
+
+
+def canonical_name_system() -> str:
+    return """You are choosing the one name each character of a novel is listed under
+in an audiobook's cast. For each person you are given a note on who they are
+and a list of candidate names, every one of them built from forms the book
+itself uses for that person. Choose the fullest FORMAL proper name:
+
+- a formal given name and the family name they are introduced under
+  ("Margaret March", not "Meg March"; "Theodore Laurence", not "Laurie");
+- a full name the book writes out beats one assembled from parts, when it is
+  formal ("Amy Curtis March" over "Amy March");
+- a title and surname only when no given name is known ("Mr. March",
+  "Aunt March"); a given name alone only when no surname is known;
+- never a nickname, a role word, an initial, or a married name when a
+  formal name is available; the maiden name stays the listing and the
+  married name is one of their forms.
+
+Respond ONLY with JSON: {"names": {"<person as listed>": "<chosen candidate>", ...}}"""
+
+
+def canonical_name_user(options: dict[str, tuple[str, list[str]]]) -> str:
+    blocks = []
+    for name, (who, cands) in options.items():
+        head = f"{name}" + (f" — {who[:200]}" if who else "")
+        blocks.append(f"{head}\n  candidates: " + " | ".join(cands))
+    return "Choose the listing name for each person:\n\n" + "\n\n".join(blocks)

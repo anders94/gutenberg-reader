@@ -4,29 +4,31 @@ Segmentation into narration/dialogue is fully deterministic (quotation marks
 delimit dialogue — see segmenter.py), so text coverage is guaranteed by
 construction.
 
-Characters are discovered chapter by chapter in this same loop and merged into
-a rolling roster, so chapter N's speaker enum contains exactly the characters
-the book has introduced by chapter N — a speaker cannot be someone the book
-has not met yet. The critic (stage 06) runs here too, right after each
-chapter's attribution: besides correcting labels, it reviews the names this
-chapter added and can strike a ship or a cited author from the roster before
-the next chapter ever sees it as an option. Stage 07's regularize-and-remap
-is the backward fix-up that makes forward-only naming safe (early chapters
-labeled "Ahab" get remapped once "Captain Ahab" becomes canonical).
+Characters are discovered chapter by chapter in this same loop and resolved
+into a ledger of people (ledger.py): every name form the chapter uses that the
+ledger has not seen is judged — with the passages where it appears and the
+dossiers of the people already known — to be a known person under another
+name, a new person, or not a person at all. Chapter N's speaker enum therefore
+holds exactly the people the book has introduced by chapter N, each under one
+name, and "Mrs. Brooke" in chapter 38 is Meg March rather than a stranger. The
+critic (stage 06) runs here too, right after each chapter's attribution.
+Stage 07's remap is the backward fix-up that makes forward-only naming safe
+(early chapters labeled "Meg March" get remapped once "Margaret March" is the
+listing name).
 
 Speaker attribution favors accuracy over cost:
 
   1. Deterministic anchors: "said Mr. Bennet" narration adjacent to dialogue.
      These are the author naming the speaker — kept as hard evidence, and
-     they protect the named character from critic roster objections.
+     they protect the named character from roster objections.
   2. Everything else goes through three LLM passes (guided decoding constrains
-     speakers to the rolling roster):
+     speakers to the rolling cast):
        a. opportunistic — best-guess attribution with full context
        b. critical — independently re-derives every non-anchored speaker,
           blind to pass (a)'s answers so its errors don't correlate
        c. tie-breaker — sees both candidates and resolves disagreements
 
-Resume: each chapter's cache file carries a roster_after snapshot (and the
+Resume: each chapter's cache file carries a ledger_after snapshot (and the
 cumulative anchor-name set), so chapter N+1's inputs are recoverable without
 re-reading chapters 1..N. Files without a snapshot predate this design and
 are treated as incomplete.
@@ -49,6 +51,7 @@ from gutenberg_reader.config import Config
 from gutenberg_reader.models import CharacterInfo, CriticReport, ProcessedChapter, Segment
 from gutenberg_reader.llm import LLMRouter, call_json_with_retries
 from gutenberg_reader import prompts, schemas, segmenter, text_utils
+from gutenberg_reader.ledger import Ledger, resolve_chapter
 from gutenberg_reader.stages import s04_characters, s06_critic
 
 console = Console()
@@ -58,7 +61,8 @@ CONTEXT_SEGMENTS = 8
 
 # Bumped when a cached chapter's segments stop being usable as they are.
 # 2: segments carry start/end offsets into a reading_text written beside them.
-SEGMENT_FORMAT = 2
+# 3: the cast is a ledger of people (ledger_after), not a roster of names.
+SEGMENT_FORMAT = 3
 
 
 def _decide_withholding(
@@ -104,10 +108,10 @@ def run(
     chapter_bounds: dict[int, tuple[int, int]] | None = None,
     quote_pair: tuple[str, str] | None = None,
     narrator_name: str = "",
-) -> tuple[dict[int, tuple[ProcessedChapter, CriticReport | None]], list[CharacterInfo]]:
+) -> tuple[dict[int, tuple[ProcessedChapter, CriticReport | None]], Ledger]:
     """Process chapters in reading order.
 
-    Returns ({chapter_num: (accepted_chapter, critic_report_or_None)}, roster).
+    Returns ({chapter_num: (accepted_chapter, critic_report_or_None)}, ledger).
     """
     stage_dir = config.stage_dir(5)
     nums = chapter_nums if chapter_nums is not None else sorted(chapter_paths.keys())
@@ -120,7 +124,7 @@ def run(
         return {"start_line": bounds[0], "end_line": bounds[1],
                 "format": SEGMENT_FORMAT}
 
-    roster: list[CharacterInfo] = []
+    ledger = Ledger()
     protected: set[str] = set()  # lowercase anchor-established names
 
     # A first-person narrator is a character like any other, and their own speech
@@ -129,9 +133,9 @@ def run(
     # own author: Augustine speaks 26 times in the Confessions and is mentioned
     # by name never.
     if narrator_name:
-        roster = [CharacterInfo(name=narrator_name)]
+        ledger.add_person(narrator_name, [], "the narrator, telling the story in the first person", 0)
         protected = {narrator_name.lower()}
-        console.print(f"  [dim]narrator seeded into the roster: {narrator_name}[/dim]")
+        console.print(f"  [dim]narrator seeded into the cast: {narrator_name}[/dim]")
 
     # Whether the narrator is reachable only through a first-person tag, decided
     # once for the book from how often it names a speaker. Right for a
@@ -144,13 +148,13 @@ def run(
 
         cached = _load_cached(out_path, config, fingerprint(num))
         if cached is not None:
-            chapter, roster, protected = cached
+            chapter, ledger, protected = cached
             if config.verbose:
                 console.print(f"[dim]Stage 05: chapter {num:02d} already complete[/dim]")
             report = None
             if critic_on:
-                chapter, report, roster, protected = _run_critic(
-                    config, client, chapter, roster, protected, narrator_name, withhold
+                chapter, report = _run_critic(
+                    config, client, chapter, ledger, protected, narrator_name, withhold
                 )
             accepted[num] = (chapter, report)
             continue
@@ -168,85 +172,95 @@ def run(
             wc = text_utils.word_count(chapter_text)
             console.print(f"[cyan]Stage 05:[/cyan] Chapter {num:02d} ({wc:,} words)...")
 
-        names_before = {c.name.lower() for c in roster}
+        names_before = set(ledger.names())
 
-        # Discover this chapter's characters into the rolling roster.
+        # Discover this chapter's characters, then resolve every name form the
+        # ledger has not seen against the people it knows — with the passages
+        # as evidence and the dossiers as knowledge.
         found = s04_characters.discover_in_chapter(chapter_text, num, config, client)
-        roster = text_utils.merge_rosters(roster, found)
-        # Regularize as we go so the enum never splits one person across two
-        # entries ("Peleg" / "Captain Peleg") for the rest of the book.
-        roster = text_utils.merge_duplicate_characters(roster)
+        for line in resolve_chapter(ledger, num, chapter_text, found, config, client, protected):
+            if config.verbose:
+                console.print(f"  [dim]cast: {line}[/dim]")
+        roster = ledger.roster_at(num)
 
-        # Segment and attribute (may add anchor-named characters to the roster).
-        processed, roster, chapter_anchors = _segment_chapter(
+        # Segment and attribute (may find anchor-named speakers the ledger lacks).
+        processed, extra_names, chapter_anchors = _segment_chapter(
             num, chapter_text, roster, config, client,
             title=(chapter_titles or {}).get(num),
             quote_pair=quote_pair,
             narrator_name=narrator_name,
             withhold=withhold,
+            notes=ledger.notes(),
         )
+        # A tag is the author naming a speaker: a name it uses that the ledger
+        # does not know is a person, entered under the name the tag gives.
+        for name in extra_names:
+            ledger.add_person(name, [], "", num)
+            if config.verbose:
+                console.print(f"  [dim]cast: ch{num}: {name!r} named by a speech tag[/dim]")
         protected = protected | chapter_anchors
 
-        # Provenance: what this chapter added (by name, post-merge).
+        # Provenance: whom this chapter added (by name, post-resolution).
         processed.discovered_characters = [
-            c for c in roster if c.name.lower() not in names_before
+            c for c in ledger.roster_at(num) if c.name not in names_before
         ]
 
         report = None
         final_chapter = processed
         if critic_on:
-            final_chapter, report, roster, protected = _run_critic(
-                config, client, processed, roster, protected, narrator_name, withhold
+            final_chapter, report = _run_critic(
+                config, client, processed, ledger, protected, narrator_name, withhold
             )
 
         # Snapshot after the critic so chapter N+1 resumes from the exact
-        # roster state it would see live.
+        # ledger state it would see live.
         data = processed.to_dict()
-        data["roster_after"] = [c.to_dict() for c in roster]
+        data["ledger_after"] = ledger.to_dict()
         data["anchor_names"] = sorted(protected)
         data["source"] = fingerprint(num)
         atomic_write_json(out_path, data)
 
         accepted[num] = (final_chapter, report)
 
-    # Final roster artifact — same path stage 04 always wrote, for inspection.
-    if roster:
+    # Final cast artifacts — the roster stage 04 always wrote, for inspection,
+    # and the ledger itself with dossiers and dated ownership.
+    if ledger.people:
         atomic_write_json(
             config.stage_dir(4) / "characters.json",
-            {"characters": [c.to_dict() for c in roster]},
+            {"characters": [c.to_dict() for c in ledger.roster()]},
         )
+        atomic_write_json(config.stage_dir(4) / "ledger.json", ledger.to_dict())
 
-    return accepted, roster
+    return accepted, ledger
 
 
 def _run_critic(
     config: Config,
     client: LLMRouter,
     chapter: ProcessedChapter,
-    roster: list[CharacterInfo],
+    ledger: Ledger,
     protected: set[str],
     narrator_name: str = "",
     withhold: bool = True,
-) -> tuple[ProcessedChapter, CriticReport, list[CharacterInfo], set[str]]:
-    """Critique one chapter and apply its roster objections (forward-only)."""
-    new_names = [c.name for c in chapter.discovered_characters]
-    final_chapter, report, issues = s06_critic.run_chapter(
-        config, client, chapter, roster, new_names,
-        narrator_name=narrator_name, withhold=withhold,
-    )
-    # Idempotent: on a resumed chapter whose snapshot already reflects these
-    # issues, the entries are gone and every issue is a no-op.
-    roster, applied = s06_critic.apply_roster_issues(roster, issues, protected)
-    if applied and config.verbose:
-        for line in applied:
-            console.print(f"  [dim]roster: {line}[/dim]")
+) -> tuple[ProcessedChapter, CriticReport]:
+    """Critique one chapter's speaker labels.
 
+    The roster review the critic used to run here — is this new name a person,
+    is it someone already listed — is the ledger's job now, asked with the
+    passages and the dossiers in front of the model rather than a list of
+    names; so the critic is given no new names to judge.
+    """
+    roster = ledger.roster_at(chapter.chapter_number)
+    final_chapter, report, _ = s06_critic.run_chapter(
+        config, client, chapter, roster, [],
+        narrator_name=narrator_name, withhold=withhold, notes=ledger.notes(),
+    )
     if report.needs_reprocessing and not report.second_pass:
         final_chapter, report = _reattribute_and_recheck(
             config, client, final_chapter, report, roster, protected,
-            narrator_name, withhold,
+            narrator_name, withhold, notes=ledger.notes(),
         )
-    return final_chapter, report, roster, protected
+    return final_chapter, report
 
 
 def _reattribute_and_recheck(
@@ -258,6 +272,7 @@ def _reattribute_and_recheck(
     protected: set[str],
     narrator_name: str = "",
     withhold: bool = True,
+    notes: dict[str, str] | None = None,
 ) -> tuple[ProcessedChapter, CriticReport]:
     """Give a chapter the critic was unhappy with exactly one more pass.
 
@@ -306,7 +321,7 @@ def _reattribute_and_recheck(
         char_names, narrator_name, withhold)
     answers = _llm_window_pass(
         segments, retry, config, client,
-        system_msg=prompts.verify_attribution_system(attributable),
+        system_msg=prompts.verify_attribution_system(attributable, notes),
         user_fn=prompts.verify_attribution_user,
         schema=schemas.attribution_schema(attributable),
         model=config.validation_model,
@@ -325,7 +340,7 @@ def _reattribute_and_recheck(
     # One re-critique, and the roster is already settled, so no new names.
     rechecked, second, _ = s06_critic.run_chapter(
         config, client, reworked, roster, [], force=True,
-        narrator_name=narrator_name, withhold=withhold,
+        narrator_name=narrator_name, withhold=withhold, notes=notes,
     )
     # Whichever opinion wins is recorded as having had its second pass, so a
     # resume does not pay for it again — and the cache holds the winner, not
@@ -345,13 +360,14 @@ def _load_cached(
     out_path: Path,
     config: Config,
     fingerprint: dict | None = None,
-) -> tuple[ProcessedChapter, list[CharacterInfo], set[str]] | None:
+) -> tuple[ProcessedChapter, Ledger, set[str]] | None:
     """Load a chapter's cache entry, or None if it cannot be trusted as it is.
 
-    Returns (chapter, roster_after, anchor_names). Rejected when:
+    Returns (chapter, ledger_after, anchor_names). Rejected when:
 
-    - there is no roster_after snapshot. Those files predate the rolling-roster
-      design, and without the snapshot the next chapter's inputs are lost.
+    - there is no ledger_after snapshot. Those files predate the ledger (or
+      the rolling roster before it), and without the snapshot the next
+      chapter's inputs are lost.
     - the fingerprint differs. A cache entry is keyed by chapter number, and the
       number means nothing on its own: re-running PG 6400 after its structure was
       fixed would otherwise load "chapter 2" from the broken 3-chapter split — a
@@ -364,13 +380,13 @@ def _load_cached(
     if config.force_stage is not None and config.force_stage <= 5:
         return None
     data = read_json(out_path)
-    if "roster_after" not in data:
+    if "ledger_after" not in data:
         return None
     if fingerprint is not None and data.get("source") != fingerprint:
         return None
     return (
         ProcessedChapter.from_dict(data),
-        [CharacterInfo.from_dict(c) for c in data["roster_after"]],
+        Ledger.from_dict(data["ledger_after"]),
         set(data.get("anchor_names", [])),
     )
 
@@ -385,12 +401,13 @@ def _segment_chapter(
     quote_pair: tuple[str, str] | None = None,
     narrator_name: str = "",
     withhold: bool = True,
-) -> tuple[ProcessedChapter, list[CharacterInfo], set[str]]:
+    notes: dict[str, str] | None = None,
+) -> tuple[ProcessedChapter, list[str], set[str]]:
     """Segment and attribute one chapter.
 
-    Returns (processed, roster, anchor_names): the roster possibly extended
-    with anchor-named characters discovery missed, and the lowercase names
-    anchored by explicit attribution tags in this chapter.
+    Returns (processed, extra_names, anchor_names): the names speech tags used
+    that the roster lacked (for the caller to enter in the ledger), and the
+    lowercase names anchored by explicit attribution tags in this chapter.
     """
     lines = chapter_text.splitlines()
     # Stage 02 is the authority on titles. Reading the first non-blank line back
@@ -437,14 +454,13 @@ def _segment_chapter(
         segments[idx]["speaker"] = name
         segments[idx]["evidence"] = "tag"
 
-    # Tags can name speakers discovery missed ("said Lydia,") — merge them into
-    # the roster so the LLM enum and the final JSON know them.
+    # Tags can name speakers discovery missed ("said Lydia,") — add them to
+    # this chapter's cast so the LLM enum knows them; the caller enters them
+    # in the ledger.
     char_names = [c.name for c in roster]
     extra_names = sorted({n for n in anchors.values() if n not in char_names})
-    roster = text_utils.merge_rosters(
-        roster,
-        [CharacterInfo(name=n, first_appearance_chapter=chapter_num) for n in extra_names],
-    )
+    roster = [*roster, *(CharacterInfo(name=n, first_appearance_chapter=chapter_num)
+                         for n in extra_names)]
     char_names = [c.name for c in roster]
     # The narrator reaches dialogue only through a first-person tag, never
     # through the free attribution passes below.
@@ -455,7 +471,7 @@ def _segment_chapter(
     # Tier 1b: LLM-resolve nameless attribution tags ("said his lady", "returned she")
     # to character names — a much easier task than free attribution — then anchor
     # the adjacent dialogue exactly as named tags do.
-    n_tag = _resolve_nameless_tags(segments, roster, attributable, config, client)
+    n_tag = _resolve_nameless_tags(segments, roster, attributable, config, client, notes)
 
     # Pass A (opportunistic): best-guess LLM attribution for unanchored dialogue
     # Citations are quoted text with no speaker to find — an oracle, an
@@ -469,7 +485,7 @@ def _segment_chapter(
     }
     proposed = _llm_window_pass(
         segments, unresolved, config, client,
-        system_msg=prompts.attribution_system(attributable),
+        system_msg=prompts.attribution_system(attributable, notes),
         user_fn=prompts.attribution_user,
         schema=schemas.attribution_schema(attributable),
     )
@@ -483,7 +499,7 @@ def _segment_chapter(
     # matters, and decorrelates the two passes' errors even at equal size.
     verified = _llm_window_pass(
         segments, unresolved, config, client,
-        system_msg=prompts.verify_attribution_system(attributable),
+        system_msg=prompts.verify_attribution_system(attributable, notes),
         user_fn=prompts.verify_attribution_user,
         schema=schemas.attribution_schema(attributable),
         model=config.validation_model,
@@ -501,7 +517,7 @@ def _segment_chapter(
     if disputes:
         broken = _llm_window_pass(
             segments, set(disputes), config, client,
-            system_msg=prompts.tiebreak_system(attributable),
+            system_msg=prompts.tiebreak_system(attributable, notes),
             user_fn=lambda w, s, f, c: prompts.tiebreak_user(w, s, f, c, disputes),
             schema=schemas.attribution_schema(attributable),
             model=config.validation_model,
@@ -542,7 +558,7 @@ def _segment_chapter(
         segments=[Segment.from_dict(s) for s in segments],
         word_count=text_utils.word_count(chapter_text),
     )
-    return processed, roster, anchor_names
+    return processed, extra_names, anchor_names
 
 
 # Marked spans per request. Small: the model is judging one short span at a
@@ -691,6 +707,7 @@ def _resolve_nameless_tags(
     char_names: list[str],
     config: Config,
     client: LLMRouter,
+    notes: dict[str, str] | None = None,
 ) -> int:
     """Resolve attribution tags that lack a character name and anchor adjacent dialogue.
 
@@ -712,7 +729,7 @@ def _resolve_nameless_tags(
     # that agree are evidence; one that the other disputes goes back to the
     # free passes, where it is a guess like any other and stays correctable.
     ask = dict(
-        system_msg=prompts.tag_resolution_system(char_names),
+        system_msg=prompts.tag_resolution_system(char_names, notes),
         user_fn=prompts.tag_resolution_user,
         schema=schemas.attribution_schema(char_names),
     )

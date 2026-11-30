@@ -62,6 +62,7 @@ def run_chapter(
     force: bool = False,
     narrator_name: str = "",
     withhold: bool = True,
+    notes: dict[str, str] | None = None,
 ) -> tuple[ProcessedChapter, CriticReport, list[dict]]:
     """Critique one chapter. Returns (accepted_chapter, report, roster_issues).
 
@@ -88,7 +89,7 @@ def run_chapter(
         console.print(f"[cyan]Stage 06:[/cyan] Critiquing chapter {num:02d}...")
 
     report, final_chapter, roster_issues = _critique_chapter(
-        chapter, roster, new_names, config, client, narrator_name, withhold
+        chapter, roster, new_names, config, client, narrator_name, withhold, notes
     )
 
     data = {
@@ -246,6 +247,7 @@ def _critique_chapter(
     client: LLMRouter,
     narrator_name: str = "",
     withhold: bool = True,
+    notes: dict[str, str] | None = None,
 ) -> tuple[CriticReport, ProcessedChapter, list[dict]]:
     """Run code-level checks and LLM critique."""
     char_names = [c.name for c in roster]
@@ -266,7 +268,7 @@ def _critique_chapter(
     # LLM critique: returns per-segment speaker corrections and roster
     # objections, never text. Segment text is deterministic and untouchable.
     corrections, quality, unreviewed = _llm_critique(
-        chapter, attributable, new_names, config, client
+        chapter, attributable, new_names, config, client, notes
     )
     # Asked once for the chapter, with evidence, rather than once per window
     # from memory.
@@ -381,6 +383,7 @@ def _llm_critique(
     new_names: list[str],
     config: Config,
     client: LLMRouter,
+    notes: dict[str, str] | None = None,
 ) -> tuple[list[dict], float, list[list[int]]]:
     """Review attribution window by window.
 
@@ -391,7 +394,7 @@ def _llm_critique(
     (Moby Dick's longest is 7,918 words), and the request fails outright.
     """
     segments_data = [s.to_dict() for s in chapter.segments]
-    system_msg = prompts.critic_system(char_names, None)
+    system_msg = prompts.critic_system(char_names, None, notes)
     schema = schemas.critic_schema(char_names)
 
     corrections: list[dict] = []

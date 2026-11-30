@@ -420,7 +420,7 @@ def test_the_critic_is_not_offered_the_narrator():
     him back 61 more out of Unknown, landing within one line of the unfixed run."""
     seen: dict[str, list[str]] = {}
 
-    def _capture(chapter, char_names, new_names, config, client):
+    def _capture(chapter, char_names, new_names, config, client, notes=None):
         seen["names"] = list(char_names)
         return [], 1.0, []
 
@@ -444,7 +444,7 @@ def test_the_narrator_is_still_offered_when_the_book_has_none():
     """Third-person books pass narrator_name="" and must be unaffected."""
     seen: dict[str, list[str]] = {}
 
-    def _capture(chapter, char_names, new_names, config, client):
+    def _capture(chapter, char_names, new_names, config, client, notes=None):
         seen["names"] = list(char_names)
         return [], 1.0, []
 

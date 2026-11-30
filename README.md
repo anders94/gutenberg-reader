@@ -10,9 +10,9 @@ Processing runs entirely locally against any OpenAI-compatible LLM server ([vLLM
 
 - Downloads and processes any Gutenberg book by numeric ID
 - **Deterministic segmentation**: narration/dialogue splitting is done by quote parsing, not an LLM — text coverage is guaranteed and reported speech ("Mr. Bennet replied that he had not.") can never be misclassified as dialogue
-- Layered speaker attribution: deterministic attribution-tag anchors, LLM resolution of nameless tags ("said his lady"), deterministic alternation propagation, then LLM review of only the unresolved turns
+- Layered speaker attribution: deterministic attribution-tag anchors, LLM resolution of nameless tags ("said his lady"), two blind LLM passes with a tie-breaker for the rest, then an LLM critic review
 - **Guided decoding**: speaker names are constrained to the known character list via vLLM structured output — invented or misspelled speakers are impossible
-- Identifies characters and their aliases across the full book
+- **A who's-who ledger, not a list of names**: every name form the text uses is grounded in the text (no invented "John March"), and each new form is resolved against the people already known — with the passages where it appears and a running dossier per person — so "Mrs. Brooke" after Meg's wedding, "Aunt Dodo" from her nephew, and "Mr. L." are the same people under other names. Each person is listed under their fullest formal attested name ("Margaret March", "Theodore Laurence"), with every other form as an alias
 - Resumable pipeline: interrupted runs pick up where they left off
 - Atomic cache writes — safe to kill at any point
 
@@ -92,7 +92,7 @@ gutenberg-reader BOOK_ID [OPTIONS]
 | `--output FILE` | *(auto)* | Override output JSON path |
 | `--chunk-size N` | `1000` | Words per LLM attribution window |
 | `--critic` | on | Run the Stage 06 LLM critic pass (most useful with a larger `--validator` model); `--no-critic` to skip |
-| `--cast-review` | on | At assembly, settle the whole cast once: merge roster entries that are one person, decide who owns an alias two entries claim, and re-anchor tag-backed lines against the result; `--no-cast-review` to skip |
+| `--cast-review` | on | At assembly, a whole-book safety net over the ledger: merge entries that are still one person, decide who owns an alias two entries claim, and re-anchor tag-backed lines against the result; `--no-cast-review` to skip |
 | `--force-stage N` | — | Re-run from stage N (1–7) forward, discarding cached results from that stage on |
 | `--chapters N[,N,…]` | — | Process only specific chapter numbers (e.g. `1,2,5`) |
 | `--max-retries N` | `3` | Max LLM retries per attribution window |
@@ -206,10 +206,11 @@ The final JSON has this structure:
       "first_appearance_chapter": 1
     },
     {
-      "name": "Dr. Jekyll",
-      "aliases": ["Henry Jekyll"],
+      "name": "Henry Jekyll",
+      "aliases": ["Dr. Jekyll", "Jekyll", "Harry"],
       "pronunciation_hints": [],
-      "first_appearance_chapter": 1
+      "first_appearance_chapter": 1,
+      "who": "A respected London doctor, Utterson's old friend; Lanyon calls him Harry."
     }
   ],
   "statistics": {
@@ -272,9 +273,9 @@ The pipeline runs in 7 stages. Each stage writes to `cache/<book_id>/0N-<name>/`
 | 01 | Download | Fetches `pg<id>.txt` from Gutenberg with retry/backoff |
 | 02 | Discovery | Strips boilerplate, detects chapter boundaries, extracts metadata |
 | 03 | Chapter split | Extracts each chapter into a plain-text file |
-| 04 | Characters | LLM identifies all named characters and aliases |
-| 05 | Segmentation | Deterministic quote-based narration/dialogue split + three-tier speaker attribution |
-| 06 | Critic | Deterministic anchor-propagation pass + optional LLM attribution review |
+| 04 | Characters | Inspection artifacts of the cast stage 05 builds: `characters.json` (the roster) and `ledger.json` (people, dossiers, dated form ownership) |
+| 05 | Read, discover & attribute | Per chapter, in reading order: LLM discovery of the chapter's names → grounding against the text → identity resolution against the ledger → deterministic narration/dialogue split → anchors, nameless-tag resolution, two blind attribution passes and a tie-breaker → the critic |
+| 06 | Critic | LLM review of each chapter's speaker labels (runs inside the stage 05 loop) |
 | 07 | Assembly | Merges all chapters into the final JSON |
 | 08 | Casting | LLM production notes and per-character voice specs for downstream TTS |
 

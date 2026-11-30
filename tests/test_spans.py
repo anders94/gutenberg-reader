@@ -250,7 +250,7 @@ def test_a_segment_cache_entry_is_rejected_when_the_boundaries_moved():
         stamp = {"start_line": 165, "end_line": 2461, "format": SEGMENT_FORMAT}
         atomic_write_json(path, {
             "chapter_number": 2, "chapter_title": "x", "segments": [],
-            "word_count": 1, "roster_after": [], "anchor_names": [],
+            "word_count": 1, "ledger_after": {"people": [], "owners": {}, "renames": {}}, "anchor_names": [],
             "source": stamp,
         })
         cfg = Config(book_id="0")

@@ -98,7 +98,7 @@ def run_pipeline(config: Config) -> Path:
     if not config.critic:
         console.print("[dim]critic: off (--no-critic)[/dim]")
     chapter_nums = [ci.number for ci in chapter_infos]
-    accepted, characters = s05_segments.run(
+    accepted, ledger = s05_segments.run(
         config, client, chapter_paths, chapter_nums,
         chapter_titles={ci.number: ci.title for ci in chapter_infos},
         chapter_bounds={ci.number: (ci.start_line, ci.end_line) for ci in chapter_infos},
@@ -106,6 +106,7 @@ def run_pipeline(config: Config) -> Path:
         if discovery.quote_open else None,
         narrator_name=discovery.narrator_name,
     )
+    characters = ledger.roster()
     console.print(f"  [dim]{len(characters)} characters identified[/dim]")
     flagged = [n for n, (_, r) in accepted.items() if r and r.needs_reprocessing]
     unreviewed = sum(len(r.unreviewed_windows) for _, r in accepted.values() if r)
@@ -130,6 +131,7 @@ def run_pipeline(config: Config) -> Path:
         characters,
         start_time,
         client=client,
+        ledger=ledger,
     )
 
     # ── Stage 08: Casting ─────────────────────────────────────────────────────

@@ -49,19 +49,23 @@ _ROLE_ALIAS_RE = re.compile(
 )
 
 
-def alias_conflicts(roster: list[CharacterInfo]) -> dict[str, list[str]]:
+def alias_conflicts(
+    roster: list[CharacterInfo], ignore: set[str] | None = None,
+) -> dict[str, list[str]]:
     """Every alias claimed by more than one entry: {alias: [entry names]}.
 
     Names count as claims too — "Amy" the entry against "Amy" the alias of
     "Aunt Amy". Role words are skipped; a real name claimed twice is the
-    signal.
+    signal. `ignore` holds forms (lowercase) the ledger knows the text gives
+    to two people at different times — "Miss March" — which are not disputes.
     """
     claims: dict[str, list[str]] = defaultdict(list)
     surface: dict[str, str] = {}
+    ignore = {" ".join(k.lower().split()) for k in (ignore or set())}
     for c in roster:
         for form in [c.name, *c.aliases]:
-            key = form.strip().lower()
-            if not key or _ROLE_ALIAS_RE.match(key):
+            key = " ".join(form.strip().lower().split())
+            if not key or _ROLE_ALIAS_RE.match(key) or key in ignore:
                 continue
             if c.name not in claims[key]:
                 claims[key].append(c.name)
@@ -90,13 +94,14 @@ def review(
     client: LLMRouter,
     roster: list[CharacterInfo],
     counts: Counter,
+    ignore: set[str] | None = None,
 ) -> tuple[list[dict], dict[str, str]]:
     """Ask once which entries are one person and who owns each disputed alias.
 
     Returns (merges, alias_owners). Cached beside the assembled book, keyed by
     the roster and the line counts, so re-assembling does not re-ask.
     """
-    conflicts = alias_conflicts(roster)
+    conflicts = alias_conflicts(roster, ignore)
     names = [c.name for c in roster]
     if len(names) < 2:
         return [], {}
@@ -261,18 +266,31 @@ def apply(
     return list(by_name.values()), relabel, log, moved
 
 
-def reanchor(chapters_out: list[dict], roster: list[CharacterInfo]) -> int:
+def reanchor(
+    chapters_out: list[dict],
+    roster: list[CharacterInfo],
+    roster_for=None,
+    relabel: dict[str, str] | None = None,
+) -> int:
     """Re-derive every tag-backed label against the settled alias map.
 
     "said Laurie" was anchored to whichever entry held the alias "Laurie"
     when the chapter was read. With the aliases settled, the same tag names
     the same line's owner, and the label follows. Returns how many changed.
+
+    roster_for(chapter_number), when given, supplies the cast as that chapter
+    knows it — the ledger's dated ownership, so a form the text moves from
+    one person to another anchors each chapter's lines to the right one.
+    relabel maps the names that cast uses onto the final listing names.
     """
     changed = 0
+    relabel = relabel or {}
     for entry in chapters_out:
         segments = entry["processed"]["segments"]
-        anchors = text_utils.extract_attribution_anchors(segments, roster)
+        cast_here = roster_for(entry["processed"]["chapter_number"]) if roster_for else roster
+        anchors = text_utils.extract_attribution_anchors(segments, cast_here)
         for idx, name in anchors.items():
+            name = relabel.get(name, name)
             seg = segments[idx]
             if seg.get("evidence") == "tag" and seg.get("speaker") != name:
                 seg["speaker"] = name
@@ -313,6 +331,7 @@ def reattribute(
     chapters_out: list[dict],
     roster: list[CharacterInfo],
     suspects: dict[int, set[int]],
+    notes: dict[str, str] | None = None,
 ) -> int:
     """Ask again about the suspect lines, with the settled roster on offer.
 
@@ -338,7 +357,7 @@ def reattribute(
         else:
             answers = _llm_window_pass(
                 segments, flagged, config, client,
-                system_msg=prompts.verify_attribution_system(names),
+                system_msg=prompts.verify_attribution_system(names, notes),
                 user_fn=prompts.verify_attribution_user,
                 schema=schemas.attribution_schema(names),
                 model=config.validation_model,

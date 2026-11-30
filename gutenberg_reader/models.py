@@ -97,6 +97,11 @@ class CharacterInfo:
     aliases: list[str] = field(default_factory=list)
     pronunciation_hints: list[str] = field(default_factory=list)
     first_appearance_chapter: int = 1
+    # Who they are, in a sentence or two, accumulated as the book is read
+    # (see ledger.py): relations, what others call them, a marriage. This is
+    # what tells "Mrs. Brooke" from a stranger and the grandfather from the
+    # grandson, so it rides into every attribution prompt.
+    who: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -104,6 +109,7 @@ class CharacterInfo:
             "aliases": self.aliases,
             "pronunciation_hints": self.pronunciation_hints,
             "first_appearance_chapter": self.first_appearance_chapter,
+            "who": self.who,
         }
 
     @classmethod
@@ -113,6 +119,7 @@ class CharacterInfo:
             aliases=d.get("aliases", []),
             pronunciation_hints=d.get("pronunciation_hints", []),
             first_appearance_chapter=d.get("first_appearance_chapter", 1),
+            who=d.get("who", ""),
         )
 
 

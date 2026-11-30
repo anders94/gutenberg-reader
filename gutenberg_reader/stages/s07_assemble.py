@@ -9,6 +9,7 @@ from rich.console import Console
 from gutenberg_reader import cast, library
 from gutenberg_reader.cache import atomic_write_json
 from gutenberg_reader.config import Config
+from gutenberg_reader.ledger import Ledger
 from gutenberg_reader import text_utils
 from gutenberg_reader.models import (
     BookMetadata,
@@ -52,10 +53,14 @@ def run(
     characters: list[CharacterInfo],
     start_time: float,
     client=None,
+    ledger: Ledger | None = None,
 ) -> Path:
     """Assemble and save final JSON. Returns path to output file.
 
     client: the LLM router, for the whole-book cast review; None skips it.
+    ledger: the cast as stage 05 built it — people, dated form ownership,
+    renames. With it, labels are remapped through the renames and tag-backed
+    lines are re-anchored against the ownership in force in their chapter.
     """
     out_path = _output_path(config)
 
@@ -121,29 +126,43 @@ def run(
                 needs_review.append(num)
             unreviewed_windows += len(report.unreviewed_windows)
 
-    # The rolling roster is authoritative — per-chapter discovered_characters
-    # are provenance only. Re-adding them here would resurrect every entry the
-    # critic struck (90 of them on PG 2701). Regularize the roster, then remap
-    # every segment speaker to its canonical name: forward-only naming means
-    # early chapters carry whatever name was known at the time ("Ahab" before
-    # "Captain Ahab" became canonical), and this is the backward fix-up.
+    # The ledger (or, without one, the rolling roster) is authoritative —
+    # per-chapter discovered_characters are provenance only. Re-adding them
+    # here would resurrect every entry struck as not a person (90 of them on
+    # PG 2701). Regularize, then remap every segment speaker to its listing
+    # name: forward-only naming means early chapters carry whatever name was
+    # known at the time ("Meg March" before "Margaret March" was chosen), and
+    # this is the backward fix-up.
     final_chars = text_utils.merge_duplicate_characters(
         [c for c in characters if not text_utils.is_reserved_character_name(c.name)]
     )
+    # Labels follow the ledger's renames: a label is always a listing name as
+    # of its chapter, never a form, so a form that changed hands ("Miss March")
+    # cannot drag the lines of its earlier owner along with it.
+    relabel: dict[str, str] = {}
+    if ledger is not None:
+        relabel = {old: ledger.current(old) for old in ledger.renames}
     # Then the judgment the deterministic rules cannot make: which entries
     # are one person ("Meg March" / "Margaret March"), and who owns an alias
     # two entries claim ("Laurie"). Asked once, for the whole book, with the
-    # line counts in front of the model.
-    relabel: dict[str, str] = {}
+    # line counts in front of the model. With a ledger this is a safety net:
+    # identities were settled chapter by chapter with the text as evidence,
+    # and a form the text gives to two people over the book is not a dispute.
     moved: list[tuple[str, str, str]] = []
     if config.cast_review and client is not None:
         counts = cast.line_counts(chapters_out)
-        merges, owners = cast.review(config, client, final_chars, counts)
-        final_chars, relabel, log, moved = cast.apply(
+        shared = ledger.shared_forms() if ledger is not None else set()
+        merges, owners = cast.review(config, client, final_chars, counts, ignore=shared)
+        final_chars, merged, log, moved = cast.apply(
             final_chars, merges, owners, cast.conversing_pairs(chapters_out))
+        for old, new in merged.items():
+            relabel[old] = new
+        for old in list(relabel):
+            relabel[old] = merged.get(relabel[old], relabel[old])
         for line in log:
             console.print(f"  [dim]cast: {line}[/dim]")
     alias_map = text_utils._build_alias_map(final_chars)
+    names = {c.name for c in final_chars}
     n_remapped = 0
     n_orphaned = 0
     for entry in chapters_out:
@@ -151,11 +170,15 @@ def run(
             speaker = seg.get("speaker")
             if speaker and speaker not in (
                     "Unknown", "Narrator", text_utils.CITATION_SPEAKER):
-                canonical = alias_map.get(relabel.get(speaker, speaker).lower())
+                target = relabel.get(speaker, speaker)
+                if ledger is not None:
+                    canonical = target if target in names else None
+                else:
+                    canonical = alias_map.get(target.lower())
                 if canonical is None:
-                    # Attributed to a name the critic later struck from the
-                    # roster (a ship, an epitaph): the judgment "not a
-                    # character" applies to these labels too.
+                    # Attributed to a name later struck from the cast (a ship,
+                    # an epitaph): the judgment "not a character" applies to
+                    # these labels too.
                     seg["speaker"] = "Unknown"
                     n_orphaned += 1
                 elif canonical != speaker:
@@ -163,7 +186,12 @@ def run(
                     n_remapped += 1
     # With the aliases settled, the text's own attributions ("said Laurie")
     # name the same owner everywhere; labels that rest on a tag follow it.
-    n_reanchored = cast.reanchor(chapters_out, final_chars) if relabel or config.cast_review else 0
+    # Against the ledger, "everywhere" is per chapter: "said Miss March" is
+    # Meg in chapter 3 and Jo in chapter 30.
+    n_reanchored = 0
+    if relabel or config.cast_review:
+        roster_for = (lambda n: ledger.roster_at(n)) if ledger is not None else None
+        n_reanchored = cast.reanchor(chapters_out, final_chars, roster_for=roster_for, relabel=relabel)
     # An alias that changed hands leaves guesses behind it: the loser's
     # inferred lines from before the owner was on the roster. Ask again about
     # those, with the settled cast on offer and the re-anchored tag lines
@@ -173,7 +201,9 @@ def run(
         suspects = cast.suspect_lines(chapters_out, final_chars, moved)
         n_suspect = sum(len(v) for v in suspects.values())
         if n_suspect:
-            n_reasked = cast.reattribute(config, client, chapters_out, final_chars, suspects)
+            n_reasked = cast.reattribute(
+                config, client, chapters_out, final_chars, suspects,
+                notes=ledger.notes() if ledger is not None else None)
             console.print(
                 f"  [dim]cast: {n_suspect} inferred line(s) guessed before the "
                 f"right name was on the roster — re-attributed {n_reasked}[/dim]"

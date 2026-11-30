@@ -257,18 +257,20 @@ class TestRosterSnapshotRoundTrip:
             segments=[Segment(type="narration", text="Call me Ishmael.", speaker=None)],
             word_count=3,
         )
-        roster = [CharacterInfo(name="Ishmael", first_appearance_chapter=1)]
+        from gutenberg_reader.ledger import Ledger
+        ledger = Ledger()
+        ledger.add_person("Ishmael", [], "the narrator", 1)
         path = chapter_file(tmp_path, 3)
         data = chapter.to_dict()
-        data["roster_after"] = [c.to_dict() for c in roster]
+        data["ledger_after"] = ledger.to_dict()
         data["anchor_names"] = ["ishmael"]
         atomic_write_json(path, data)
 
         loaded = _load_cached(path, config)
         assert loaded is not None
-        got_chapter, got_roster, got_anchors = loaded
+        got_chapter, got_ledger, got_anchors = loaded
         assert got_chapter.chapter_number == 3
-        assert [c.name for c in got_roster] == ["Ishmael"]
+        assert got_ledger.names() == ["Ishmael"]
         assert got_anchors == {"ishmael"}
 
     def test_pre_snapshot_file_counts_as_incomplete(self, tmp_path):
@@ -280,7 +282,24 @@ class TestRosterSnapshotRoundTrip:
         config = Config(book_id="test", cache_dir=tmp_path)
         chapter = ProcessedChapter(chapter_number=3, chapter_title="Chapter 3", segments=[])
         path = chapter_file(tmp_path, 3)
-        atomic_write_json(path, chapter.to_dict())  # no roster_after
+        atomic_write_json(path, chapter.to_dict())  # no ledger_after
+
+        assert _load_cached(path, config) is None
+
+    def test_roster_snapshot_file_counts_as_incomplete(self, tmp_path):
+        """A file from the rolling-roster era has names but no ledger: the
+        next chapter's inputs — dossiers, dated ownership — are not in it."""
+        from gutenberg_reader.cache import atomic_write_json, chapter_file
+        from gutenberg_reader.config import Config
+        from gutenberg_reader.models import ProcessedChapter
+        from gutenberg_reader.stages.s05_segments import _load_cached
+
+        config = Config(book_id="test", cache_dir=tmp_path)
+        chapter = ProcessedChapter(chapter_number=3, chapter_title="Chapter 3", segments=[])
+        path = chapter_file(tmp_path, 3)
+        data = chapter.to_dict()
+        data["roster_after"] = [{"name": "Ishmael"}]
+        atomic_write_json(path, data)
 
         assert _load_cached(path, config) is None
 
@@ -293,7 +312,7 @@ class TestRosterSnapshotRoundTrip:
         chapter = ProcessedChapter(chapter_number=3, chapter_title="Chapter 3", segments=[])
         path = chapter_file(tmp_path, 3)
         data = chapter.to_dict()
-        data["roster_after"] = []
+        data["ledger_after"] = {"people": [], "owners": {}, "renames": {}}
         atomic_write_json(path, data)
 
         # force-stage 4 and 5 both re-run the loop; 6 keeps its cache
