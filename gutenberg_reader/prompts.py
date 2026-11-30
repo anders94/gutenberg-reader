@@ -840,7 +840,10 @@ appears. For EACH form decide who it refers to in those passages:
 Weigh the passages, not the spelling: a form that shares no words with a
 known name can still be that person, and a form that shares a surname is
 often somebody else (a father and son, a grandfather and grandson, sisters).
-Two people who talk to each other in the same passage are two people.
+Two people who talk to each other in the same passage are two people. A
+denial names two people: "I'm not Mr. Laurence, I'm only Laurie" says that
+Laurie is NOT Mr. Laurence, and "I am not Miss March, I'm only Jo" says that
+Jo is not the person "Miss March" refers to.
 
 Write the reason first, then the verdict, and make the verdict FOLLOW the
 reason: if the reason says the form is a nickname, a misspelling, a title or
@@ -890,3 +893,32 @@ def canonical_name_user(options: dict[str, tuple[str, list[str]]]) -> str:
         head = f"{name}" + (f" — {who[:200]}" if who else "")
         blocks.append(f"{head}\n  candidates: " + " | ".join(cands))
     return "Choose the listing name for each person:\n\n" + "\n\n".join(blocks)
+
+
+def identity_check_system() -> str:
+    return """You are checking proposed identifications in a novel's cast list, one at
+a time. Each item says that a NAME FORM used in the current chapter refers
+to a person already in the cast, and gives that person's entry and the
+passages where the form appears. Decide whether the passages support it.
+
+Answer "same_person": true only when the passages show the form referring
+to that very person. Answer false when they show or allow somebody else:
+
+- a relative sharing the surname — a grandfather and grandson ("Mr.
+  Laurence" and "Laurie"), a father and son, sisters, a husband and wife;
+- a denial — "I'm not Mr. Laurence, I'm only Laurie" makes them two people;
+- the form being used TO address one person while the entry is another;
+- the two talking to each other, or both present as separate people;
+- an entry whose note describes a different role or relation.
+
+A wrong "true" merges two people for the rest of the book and cannot be
+undone; a wrong "false" costs one extra entry that a later review can fold.
+When the passages do not settle it, answer false.
+
+Write the reason first. Respond ONLY with JSON of exactly this shape, one
+entry per item:
+{"checks": [{"form": "<form>", "reason": "<brief, from the passages>", "same_person": true | false}]}"""
+
+
+def identity_check_user(chapter: int, items: str) -> str:
+    return f"Chapter {chapter}. Proposed identifications to check:\n\n{items}"

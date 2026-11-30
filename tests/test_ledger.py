@@ -16,9 +16,10 @@ from gutenberg_reader.models import CharacterInfo
 class _Client:
     """Answers the identity and canonical-name calls from scripted tables."""
 
-    def __init__(self, identities=None, names=None):
+    def __init__(self, identities=None, names=None, checks=None):
         self.identities = identities or {}
         self.names = names or {}
+        self.checks = checks or {}
         self.calls: list[tuple[str, dict]] = []
 
     def chat_json(self, model, messages, schema=None, **kw):
@@ -34,6 +35,11 @@ class _Client:
                 rows.append({"form": f, "reason": "scripted", "refers_to": target, "who": who})
             self.calls.append(("identity", {"forms": forms, "user": messages[1]["content"]}))
             return {"forms": rows}
+        if "checking proposed identifications" in system:
+            forms = schema["properties"]["checks"]["items"]["properties"]["form"]["enum"]
+            self.calls.append(("check", {"forms": forms, "user": messages[1]["content"]}))
+            return {"checks": [{"form": f, "reason": "scripted",
+                                "same_person": self.checks.get(f, True)} for f in forms]}
         if "one name each character" in system:
             props = schema["properties"]["names"]["properties"]
             self.calls.append(("names", {k: v["enum"] for k, v in props.items()}))
@@ -221,7 +227,7 @@ def test_a_lone_candidate_renames_without_asking():
     L.resolve_chapter(led, 1, "Mrs. March came in. Marmee smiled.",
                       [CharacterInfo(name="Mrs. March")], _cfg(), client)
     assert "Mrs. March" in led.people and led.current("Mother") == "Mrs. March"
-    assert [k for k, _ in client.calls] == ["identity"]     # no names call
+    assert [k for k, _ in client.calls] == ["identity", "check"]     # no names call
     assert {c.name: c.aliases for c in led.roster()} == {"Mrs. March": ["Marmee", "Mother"]}
 
 
@@ -324,3 +330,29 @@ def test_a_group_touching_a_known_person_is_left_to_the_verdicts():
     client = _Client(identities={"Theodore": (L.NEW_PERSON, "the grandson.")})
     L.resolve_chapter(led, 3, text, found, _cfg(), client)
     assert "Theodore" in led.people and led.owner_at("Theodore", 3) == "Theodore"
+
+
+def test_an_identification_the_second_look_rejects_becomes_a_new_person():
+    """Chapter 3: 'I\'m not Mr. Laurence, I\'m only Laurie' was read as Laurie
+    being Mr. Laurence. The focused check reads the denial."""
+    led = _lw_ledger()
+    led.drop("Theodore Laurence")
+    text = '"Nicely, thank you, Mr. Laurence." "I\'m not Mr. Laurence, I\'m only Laurie," said Laurie.'
+    client = _Client(identities={"Laurie": ("Mr. Laurence", "")}, checks={"Laurie": False})
+    log = L.resolve_chapter(led, 3, text, [], _cfg(), client)
+    assert "Laurie" in led.people and "Laurie" not in led.people["Mr. Laurence"].forms
+    assert any("is not 'Mr. Laurence' on a second look" in l for l in log)
+    kinds = [k for k, _ in client.calls]
+    assert kinds == ["identity", "check"]
+    assert "grandfather" in client.calls[1][1]["user"]      # the entry travels with the question
+
+
+def test_the_second_look_is_asked_only_about_known_person_verdicts():
+    led = _lw_ledger()
+    text = 'Mrs. Gardiner bowed. "Come, Meggy," said Meg\'s mother.'
+    client = _Client(identities={"Mrs. Gardiner": (L.NEW_PERSON, "a hostess."), "Meggy": "Margaret March"})
+    L.resolve_chapter(led, 3, text, [CharacterInfo(name="Mrs. Gardiner"), CharacterInfo(name="Meggy")],
+                      _cfg(), client)
+    check = next(c for k, c in client.calls if k == "check")
+    assert check["forms"] == ["Meggy"]
+    assert led.owner_at("Meggy", 3) == "Margaret March"

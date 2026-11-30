@@ -544,3 +544,30 @@ def canonical_name_schema(options: dict[str, list[str]]) -> dict:
         "required": ["names"],
         "additionalProperties": False,
     }
+
+
+def identity_check_schema(forms: list[str]) -> dict:
+    """One yes/no per proposed identification, reason first."""
+    forms = [*dict.fromkeys(forms)]
+    return {
+        "type": "object",
+        "properties": {
+            "checks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": len(forms),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "form": {"type": "string", "enum": forms},
+                        "reason": {"type": "string"},
+                        "same_person": {"type": "boolean"},
+                    },
+                    "required": ["form", "reason", "same_person"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["checks"],
+        "additionalProperties": False,
+    }

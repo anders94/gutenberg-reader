@@ -650,17 +650,98 @@ def resolve_chapter(
     forms = list(rows.values())
 
     touched: set[str] = set()
+    verdicts: dict[str, dict] = {}
+    checks: dict[str, dict] = {}
     if forms:
-        verdicts: dict[str, dict] = {}
         for start in range(0, len(forms), RESOLUTION_BATCH):
             batch = forms[start:start + RESOLUTION_BATCH]
             verdicts.update(_ask_identities(ledger, chapter, text, batch, hints, tagged_keys, config, client))
+        # The costly verdict — this form IS that known person — gets a second,
+        # focused look before it is applied. In a batch of ten, "I'm not Mr.
+        # Laurence, I'm only Laurie" was read as Laurie being Mr. Laurence;
+        # asked about that one identification alone, with the same passages,
+        # the model reads the denial.
+        checks = _check_attachments(ledger, chapter, text, forms, verdicts, config, client)
+        for f, check in checks.items():
+            if check.get("same_person") is False and form_key(f) in verdicts:
+                was = verdicts[form_key(f)].get("refers_to")
+                log.append(f"ch{chapter}: {f!r} is not {was!r} on a second look"
+                           + (f" \u2014 {check.get('reason', '')[:100]}" if check.get("reason") else ""))
+                verdicts[form_key(f)] = {**verdicts[form_key(f)], "refers_to": NEW_PERSON,
+                                         "rejected": was}
         touched |= _apply_verdicts(ledger, chapter, forms, verdicts, hints, tagged_keys, protected, log)
 
     # Names for the people whose forms changed.
     if touched:
         log.extend(_settle_names(ledger, chapter, touched, config, client))
+    _audit(config, chapter, forms, verdicts, checks, log)
     return log
+
+
+def _audit(config, chapter: int, forms: list[str], verdicts: dict[str, dict],
+           checks: dict[str, dict], log: list[str]) -> None:
+    """Write what was asked and answered, so a wrong identity can be traced
+    to its reason rather than reconstructed from the roster it produced."""
+    try:
+        stage_dir = config.stage_dir(4)
+    except Exception:
+        return
+    if not stage_dir.exists():
+        return
+    from gutenberg_reader.cache import atomic_write_json
+    atomic_write_json(stage_dir / "identity" / f"chapter-{chapter:02d}.json", {
+        "forms": forms,
+        "verdicts": [verdicts[form_key(f)] for f in forms if form_key(f) in verdicts],
+        "checks": list(checks.values()),
+        "log": log,
+    })
+
+
+def _check_attachments(
+    ledger: Ledger, chapter: int, text: str, forms: list[str],
+    verdicts: dict[str, dict], config, client,
+) -> dict[str, dict]:
+    """Second opinion on every 'form refers to known person' verdict.
+
+    Returns {form: check row}. A missing answer leaves the verdict standing.
+    """
+    from gutenberg_reader.llm import call_json_with_retries
+
+    proposed = []
+    for f in forms:
+        row = verdicts.get(form_key(f))
+        if row is None:
+            continue
+        target = ledger.current((row.get("refers_to") or "").strip())
+        if target in ledger.people:
+            proposed.append((f, target))
+    if not proposed:
+        return {}
+
+    items = []
+    for f, target in proposed:
+        p = ledger.people[target]
+        others = [x for x in p.forms if form_key(x) != form_key(p.name)]
+        entry = p.name + (f" (also: {', '.join(others[:10])})" if others else "") \
+            + (f" \u2014 {p.who[:220]}" if p.who else "")
+        shown = "\n".join(f"    {s}" for s in evidence(f, text)) or "    (no passage found)"
+        items.append(f"{f!r} is said to be: {entry}\n{shown}")
+    data = call_json_with_retries(
+        client, config.validation_model,
+        [{"role": "system", "content": prompts.identity_check_system()},
+         {"role": "user", "content": prompts.identity_check_user(chapter, "\n\n".join(items))}],
+        schema=schemas.identity_check_schema([f for f, _ in proposed]),
+        retries=config.max_retries, what=f"identity check (chapter {chapter})",
+        console=console, temperature=RESOLUTION_TEMPERATURE,
+    )
+    out: dict[str, dict] = {}
+    if data is None:
+        return out
+    keys = {form_key(f): f for f, _ in proposed}
+    for row in data.get("checks", []):
+        if isinstance(row, dict) and form_key(row.get("form", "")) in keys:
+            out.setdefault(keys[form_key(row["form"])], row)
+    return out
 
 
 def _ask_identities(
