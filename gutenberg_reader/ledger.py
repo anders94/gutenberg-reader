@@ -239,6 +239,23 @@ def tag_forms(text: str) -> list[str]:
 
 # ── The ledger ───────────────────────────────────────────────────────────────
 
+# What resolution says about a form when the form is a name the person
+# takes on rather than their own: Little Women's Pickwick Club chapter gives
+# every sister a Dickens name ("Beth ... Tracy Tupman"), and the verdicts
+# read "Beth's Pickwick Club persona", "Meg's club title as president",
+# "Jo's signature in the club paper". Such a form stays attested — the
+# attribution needs "said Snodgrass" to land on Jo — but is never a listing.
+_PERSONA_NOTE_RE = re.compile(
+    r"\b(?:persona|pseudonym|pen[- ]name|nom de (?:plume|guerre)|alias(?:es)?"
+    r"|stage name|assumed name|club (?:name|persona|role|title|paper)"
+    r"|(?:part|role|character) (?:in|of) (?:the|a|their|her|his) "
+    r"(?:play|game|charade|tableau|paper|newspaper))\b", re.IGNORECASE)
+
+
+def is_persona_note(note: str) -> bool:
+    return bool(_PERSONA_NOTE_RE.search(note or ""))
+
+
 @dataclass
 class Person:
     name: str
@@ -246,6 +263,9 @@ class Person:
     who: str = ""
     first_chapter: int = 1
     pronunciation_hints: list[str] = field(default_factory=list)
+    # Forms resolution called a persona, a pen name, a part: attested, and
+    # never offered as the listing name.
+    personas: list[str] = field(default_factory=list)
 
     def has_form(self, form: str) -> bool:
         key = form_key(form)
@@ -257,6 +277,15 @@ class Person:
         self.forms.append(form.strip())
         return True
 
+    def mark_persona(self, form: str) -> None:
+        key = form_key(form)
+        if not any(form_key(f) == key for f in self.personas):
+            self.personas.append(form.strip())
+
+    def is_persona(self, form: str) -> bool:
+        key = form_key(form)
+        return any(form_key(f) == key for f in self.personas)
+
     def note(self, text: str) -> None:
         """Append to the dossier, once, within the cap."""
         text = " ".join((text or "").split()).strip()
@@ -266,15 +295,19 @@ class Person:
         self.who = joined[:DOSSIER_MAX_CHARS]
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "forms": self.forms, "who": self.who,
-                "first_chapter": self.first_chapter,
-                "pronunciation_hints": self.pronunciation_hints}
+        d = {"name": self.name, "forms": self.forms, "who": self.who,
+             "first_chapter": self.first_chapter,
+             "pronunciation_hints": self.pronunciation_hints}
+        if self.personas:
+            d["personas"] = self.personas
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Person":
         return cls(name=d["name"], forms=list(d.get("forms", [])), who=d.get("who", ""),
                    first_chapter=d.get("first_chapter", 1),
-                   pronunciation_hints=list(d.get("pronunciation_hints", [])))
+                   pronunciation_hints=list(d.get("pronunciation_hints", [])),
+                   personas=list(d.get("personas", [])))
 
 
 class Ledger:
@@ -424,11 +457,15 @@ class Ledger:
         person = self.people.pop(old)
         person.name = new
         person.add_form(old)
+        person.forms = [f for f in person.forms if form_key(f) != form_key(new)]
         self.people[new] = person
         self.renames[old] = new
         for k, v in list(self.renames.items()):
             if v == old:
                 self.renames[k] = new
+        # A former name taken back again ("Elizabeth" after a spell as
+        # "Tracy Tupman") would otherwise map to itself.
+        self.renames.pop(new, None)
         self.owners.setdefault(form_key(new), []).append((person.first_chapter, new))
         self.owners[form_key(new)].sort(key=lambda e: e[0])
 
@@ -487,12 +524,13 @@ def candidate_names(person: Person) -> list[str]:
     Attested proper-name forms first (the fuller first), then compositions of
     an attested given name with an attested family name — "Margaret" + "March"
     gives "Margaret March" though the book never writes the two together.
-    Role words compose nothing: "Mother March" is not a name.
+    Role words compose nothing: "Mother March" is not a name. A persona
+    ("Tracy Tupman" for Beth) is neither offered nor composed from.
     """
     forms = [person.name, *person.forms]
     seen: dict[str, str] = {}
     proper = [f for f in forms if is_name_like(f) and not is_role_form(f)
-              and _strong(f) and _is_bare_name(f)]
+              and _strong(f) and _is_bare_name(f) and not person.is_persona(f)]
     # Attested multi-word names (and single names) as they stand.
     for f in sorted(proper, key=lambda f: (-len(_strong(f)), -len(f))):
         seen.setdefault(form_key(f), " ".join(f.split()))
@@ -886,6 +924,8 @@ def _apply_verdicts(
                 log.append(f"ch{chapter}: {f!r} is {name!r}")
             if who.get(f):
                 ledger.people[name].note(who[f])
+                if is_persona_note(who[f]):
+                    ledger.people[name].mark_persona(f)
             touched.add(name)
             continue
         # New person: the representative form's group, one entry.
@@ -898,6 +938,8 @@ def _apply_verdicts(
         ledger.attach(name, f, chapter)
         if who.get(f) and f != rep:
             ledger.people[name].note(who[f])
+        if who.get(f) and is_persona_note(who[f]):
+            ledger.people[name].mark_persona(f)
         touched.add(name)
     return touched
 

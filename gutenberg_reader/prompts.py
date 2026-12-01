@@ -883,6 +883,10 @@ itself uses for that person. Choose the fullest FORMAL proper name:
 - never a nickname, a role word, an initial, or a married name when a
   formal name is available; the maiden name stays the listing and the
   married name is one of their forms;
+- a name taken on for a club, a newspaper, a game or a play — a pen name, a
+  persona, a part — is one of their forms and never their listing, however
+  full and formal it looks; their real name wins even when it is a given
+  name alone or assembled from parts;
 - a candidate assembled from parts can be wrong — a nickname joined to a
   surname ("Croaker Crocker"), a family's name doubled ("Hummels Hummel").
   When no candidate is a real formal name, keep the name they are listed

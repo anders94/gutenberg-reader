@@ -402,3 +402,68 @@ def test_a_composed_lone_candidate_is_asked_about_not_assumed():
     client = _Client(names={"Croaker": "Croaker Crocker"})
     L._settle_names(led, 1, {"Croaker"}, _cfg(), client)
     assert led.current("Croaker") == "Croaker Crocker"
+
+
+# ── Personas: attested, never a listing ──────────────────────────────────────
+
+def test_persona_notes_are_recognised():
+    """What resolution wrote for the Pickwick Club chapter of Little Women,
+    and what it wrote for real names."""
+    for note in ("Beth's Pickwick Club persona", "Meg's club title as president",
+                 "Jo's signature in the club paper", "Laurie's club persona as new member",
+                 "a pen name she publishes under", "his alias in the city"):
+        assert L.is_persona_note(note), note
+    for note in ("One of the four March sisters, shy and musical, called Beth.",
+                 "Amy's full name as signed in her will", "the eldest sister", ""):
+        assert not L.is_persona_note(note), note
+
+
+def test_a_persona_is_attested_but_never_a_listing_name():
+    """Chapter 10 of Little Women gives every sister a Dickens name, and the
+    live run listed Beth as 'Tracy Tupman' for the rest of the book — the
+    only two-word proper name the text ever gives her. The verdict itself
+    called it a persona; that keeps it off the candidates."""
+    led = L.Ledger()
+    led.add_person("Elizabeth", ["Beth"], "the third sister, shy.", 1)
+    text = ('Beth, because she was round and rosy, was Tracy Tupman. '
+            '"Next our peaceful Tupman comes," read Jo. Signed, T. TUPMAN.')
+    found = [CharacterInfo(name="Tracy Tupman", aliases=["Tupman", "T. TUPMAN"])]
+    client = _Client(identities={"Tracy Tupman": ("Elizabeth", "Beth's Pickwick Club persona"),
+                                 "Tupman": ("Elizabeth", "Beth's club persona"),
+                                 "T. TUPMAN": ("Elizabeth", "Beth's signature in the club paper")})
+    L.resolve_chapter(led, 10, text, found, _cfg(), client)
+
+    beth = led.people["Elizabeth"]
+    assert "Tracy Tupman" not in led.people
+    assert led.owner_at("Tupman", 10) == "Elizabeth"          # "said Tupman" still lands on Beth
+    assert set(beth.personas) == {"Tracy Tupman", "Tupman", "T. TUPMAN"}
+    assert "Tracy Tupman" not in L.candidate_names(beth)
+    assert not any("Tracy Tupman" in offered.get("Elizabeth", [])
+                   for kind, offered in client.calls if kind == "names")
+    # And the marking survives the cache.
+    back = L.Ledger.from_dict(led.to_dict())
+    assert back.people["Elizabeth"].personas == beth.personas
+    assert "Tracy Tupman" not in L.candidate_names(back.people["Elizabeth"])
+
+
+def test_a_persona_composes_no_family_name():
+    p = L.Person(name="Elizabeth", forms=["Beth", "Tracy Tupman", "Tupman"],
+                 personas=["Tracy Tupman", "Tupman"])
+    assert L.candidate_names(p) == ["Elizabeth", "Beth"]
+
+
+def test_a_name_taken_back_does_not_map_to_itself():
+    led = L.Ledger()
+    led.add_person("Elizabeth", ["Beth"], "", 1)
+    led.rename("Elizabeth", "Tracy Tupman")
+    led.rename("Tracy Tupman", "Elizabeth")
+    assert led.current("Tracy Tupman") == "Elizabeth"
+    assert led.current("Elizabeth") == "Elizabeth"
+    assert "Elizabeth" not in led.renames
+    beth = led.people["Elizabeth"]
+    assert "Tracy Tupman" in beth.forms and "Elizabeth" not in beth.forms
+
+
+def test_the_canonical_name_prompt_rules_out_personas():
+    text = prompts.canonical_name_system()
+    assert "persona" in text and "pen name" in text
