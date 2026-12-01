@@ -96,8 +96,10 @@ class _Client:
         self.profiles = profiles        # name -> profile answer, or None = fail
         self.deliveries = deliveries    # None = fail; dict index -> overrides
         self.calls: list[tuple[str, dict, float]] = []
+        self.caps: list[int | None] = []   # max_tokens per call, in order
 
     def chat_json(self, model, messages, schema=None, temperature=None, **kw):
+        self.caps.append(kw.get("max_tokens"))
         system = messages[0]["content"]
         # The delivery prompt mentions the speakers' emotional profiles, so
         # its own marker is checked first.
@@ -355,6 +357,21 @@ def test_performance_decodes_greedily(tmp_path):
     _run(tmp_path, client)
     assert S.PERFORMANCE_TEMPERATURE == 0.0
     assert {t for _, _, t in client.calls} == {0.0}
+
+
+def test_delivery_calls_are_capped_so_a_stall_is_short(tmp_path):
+    """Chapter 1 of Little Women stalled greedily on a line whose vocalization
+    was "sigh" — the model wanted to close the object without a direction —
+    and ran to the default cap. A delivery answers in ~1,500 tokens; the cap
+    makes the stall cost seconds. Profiles keep the default."""
+    _book(tmp_path, [_chapter(1, CH1)], ["Jo", "Meg", "Amy"])
+    client = _Client(profiles={}, deliveries={})
+    _run(tmp_path, client)
+    kinds = [k for k, _, _ in client.calls]
+    caps = dict(zip(kinds, client.caps))
+    assert S.DELIVERY_MAX_TOKENS < 16384
+    assert caps["deliveries"] == S.DELIVERY_MAX_TOKENS
+    assert caps["profiles"] is None
 
 
 # ── Schemas and prompts agree ────────────────────────────────────────────────

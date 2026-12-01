@@ -48,6 +48,12 @@ PROFILE_BATCH = 6
 # model and one failure loses all of them. The window is shown whole each
 # time, with [DELIVERY] only on this chunk.
 DELIVERY_BATCH = 24
+# A delivery runs to ~60 tokens a line, so a full chunk answers in ~1,500;
+# capped here, a stalled chunk costs half a minute rather than the two the
+# default cap allows. (Chapter 1 of Little Women stalled greedily on a line
+# whose vocalization was "sigh": the model wanted to close the object there,
+# without a direction, and emitted whitespace until the cap.)
+DELIVERY_MAX_TOKENS = 4096
 # Segments before a window shown for continuity, as the attribution passes do.
 CONTEXT_SEGMENTS = 8
 SAMPLE_LINES = 12
@@ -249,6 +255,7 @@ def _perform_chapter(
                 retries=config.max_retries,
                 what=f"delivery (chapter {num}, segments {chunk[0]}-{chunk[-1]})",
                 console=console, temperature=PERFORMANCE_TEMPERATURE,
+                max_tokens=DELIVERY_MAX_TOKENS,
             )
             if result is None:
                 failed.append([chunk[0], chunk[-1]])

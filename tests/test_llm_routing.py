@@ -8,6 +8,7 @@ has to be retried rather than silently dropped.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from gutenberg_reader import llm
@@ -152,13 +153,20 @@ class _Resp:
         return self._body
 
 
-def _stalling_client(monkeypatch, answers):
-    """An LLMClient whose HTTP layer returns the given finish reasons in turn."""
+def _stalling_client(monkeypatch, answers, whitespace_tokens=(7, 8)):
+    """An LLMClient whose HTTP layer returns the given finish reasons in turn.
+    Its /tokenize answers with the given ids for any whitespace run, or
+    fails like a server without the endpoint when None."""
     client = llm.LLMClient("http://gpu:8000/v1")
     seen: list[dict] = []
     replies = iter(answers)
 
     def post(url, json):
+        if url.endswith("/tokenize"):
+            if whitespace_tokens is None:
+                raise httpx.ConnectError("no tokenize endpoint")
+            assert json["prompt"].strip() == ""
+            return _Resp({"tokens": list(whitespace_tokens)})
         seen.append(json)
         finish, content = next(replies)
         return _Resp({"choices": [{"finish_reason": finish,
@@ -189,10 +197,53 @@ def test_the_retry_after_a_stall_changes_the_sampling(monkeypatch):
     has to change what the model may prefer."""
     client, seen = _stalling_client(monkeypatch, [
         ("length", '{"roster_issues": ['), ("stop", '{"roster_issues": []}')])
-    out = call_json_with_retries(client, "m", [], schema={"type": "object"}, retries=3)
+    out = call_json_with_retries(client, "m", [], schema={"type": "object"},
+                                 retries=3, temperature=0.0)
     assert out == {"roster_issues": []}
-    assert "repetition_penalty" not in seen[0]
+    assert "repetition_penalty" not in seen[0] and "logit_bias" not in seen[0]
+    # The whitespace the grammar allows anywhere is what the model emits
+    # when it wants a token the grammar masks; the retry takes that away
+    # and stays greedy, so the repair is as repeatable as the stall.
     assert seen[1]["repetition_penalty"] == llm.STALL_RETRY_REPETITION_PENALTY
+    assert seen[1]["logit_bias"] == {"7": llm.STALL_WHITESPACE_BIAS, "8": llm.STALL_WHITESPACE_BIAS}
+    assert seen[1]["temperature"] == 0.0
+
+
+def test_the_whitespace_tokens_are_looked_up_once_per_model(monkeypatch):
+    client, seen = _stalling_client(monkeypatch, [
+        ("length", "{"), ("length", "{"), ("stop", '{"a": 1}')])
+    calls = []
+    orig = client.whitespace_token_ids
+
+    def counting(model):
+        calls.append(model)
+        return orig(model)
+    monkeypatch.setattr(client, "whitespace_token_ids", counting)
+    assert call_json_with_retries(client, "m", [], retries=3) == {"a": 1}
+    assert calls == ["m", "m"]
+    assert client._whitespace_tokens == {"m": [7, 8]}
+
+
+def test_without_a_tokenize_endpoint_the_retry_samples_instead(monkeypatch):
+    """A server that cannot name its whitespace tokens still gets a retry
+    that differs from the greedy request: sampled, with a seed."""
+    client, seen = _stalling_client(monkeypatch, [
+        ("length", "{"), ("stop", '{"a": 1}')], whitespace_tokens=None)
+    assert call_json_with_retries(client, "m", [], retries=3, temperature=0.0) == {"a": 1}
+    assert "logit_bias" not in seen[1]
+    assert seen[1]["temperature"] == llm.STALL_RETRY_TEMPERATURE
+    assert seen[1]["seed"] == 1
+    assert seen[1]["repetition_penalty"] == llm.STALL_RETRY_REPETITION_PENALTY
+
+
+def test_a_caller_can_cap_the_answer_below_the_default(monkeypatch):
+    """An answer of known size is capped tighter, so a stall is a short
+    failure; the default stands for everyone else."""
+    client, seen = _stalling_client(monkeypatch, [("stop", '{"a": 1}'), ("stop", '{"a": 1}')])
+    call_json_with_retries(client, "m", [], retries=1, max_tokens=4096)
+    call_json_with_retries(client, "m", [], retries=1)
+    assert seen[0]["max_tokens"] == 4096
+    assert seen[1]["max_tokens"] == llm.DEFAULT_MAX_TOKENS
 
 
 def test_an_ordinary_failure_retries_unchanged(monkeypatch):

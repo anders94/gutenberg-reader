@@ -28,10 +28,29 @@ class LLMStalled(LLMError):
 # far below the 65k context a stalled request otherwise consumes.
 DEFAULT_MAX_TOKENS = 16384
 
-# Applied on the retry after a stall. Measured on the roster review that
-# stalled: 1.15 turns the whitespace loop into a complete answer in 3 seconds;
-# temperature 0.7 alone does not.
+# The retry after a stall. A model stalled under guided decoding wants a
+# token the grammar masks and emits the whitespace the grammar allows
+# anywhere, forever; the retry takes the whitespace away (a logit bias on
+# every whitespace-only token the tokenizer has), so the grammar's next
+# legal token — the comma, the required key — is what comes out, and the
+# request stays greedy, so the repair is as repeatable as the stall. Measured
+# on Little Women ch1 (PG 37106), a delivery chunk the model wanted to close
+# before its last required field: greedy stalled; the repetition penalty
+# alone stalled identically (comma and newline had both appeared, so both
+# were penalised alike); temperature 0.7 with a seed stalled three times of
+# three inside the stage; the bias answered in 8 seconds. The penalty stays
+# for the other stall — a content loop into an unbounded array — where it
+# is what breaks it (PG 1184 ch14). Sampling is the fallback for a server
+# without a /tokenize endpoint.
 STALL_RETRY_REPETITION_PENALTY = 1.15
+STALL_WHITESPACE_BIAS = -100
+STALL_RETRY_TEMPERATURE = 0.7
+# Whitespace runs a tokenizer is likely to have single tokens for. Every
+# token of a whitespace-only string is whitespace-only, so all are kept.
+_WHITESPACE_PROBES = tuple(["\n" * k for k in (1, 2, 3, 4)]
+                           + [" " * k for k in range(1, 13)]
+                           + ["\n" + " " * k for k in (1, 2, 4, 6, 8, 10, 12)]
+                           + ["\t", "\r\n", " \n", "\n\t"])
 
 
 def _strip_markdown_fences(content: str) -> str:
@@ -75,6 +94,7 @@ class LLMClient:
             timeout=timeout,
             headers={"Authorization": f"Bearer {api_key}"},
         )
+        self._whitespace_tokens: dict[str, list[int]] = {}
 
     def health_check(self, model: str | None = None) -> str:
         """Verify the server is up; return the resolved model name.
@@ -103,6 +123,38 @@ class LLMClient:
                 f"  Available: {', '.join(available) or '(none)'}"
             )
         return model
+
+    def whitespace_token_ids(self, model: str) -> list[int]:
+        """Every whitespace-only token the model's tokenizer gives the probe
+        runs, looked up once per model through the server's /tokenize (vLLM
+        takes model+prompt, llama.cpp takes content). Empty when the server
+        has no such endpoint."""
+        if model in self._whitespace_tokens:
+            return self._whitespace_tokens[model]
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        ids: set[int] = set()
+        for body in ({"model": model, "prompt": None, "add_special_tokens": False},
+                     {"content": None}):
+            try:
+                for probe in _WHITESPACE_PROBES:
+                    key = "prompt" if "prompt" in body else "content"
+                    resp = self._client.post(f"{root}/tokenize", json={**body, key: probe})
+                    resp.raise_for_status()
+                    ids.update(int(t) for t in resp.json().get("tokens", []))
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+                ids.clear()
+                continue
+            if ids:
+                break
+        self._whitespace_tokens[model] = sorted(ids)
+        return self._whitespace_tokens[model]
+
+    def stall_escape(self, model: str, attempt: int) -> dict:
+        """Sampling parameters that break a guided-decoding stall on retry."""
+        ids = self.whitespace_token_ids(model)
+        if ids:
+            return {"logit_bias": {str(i): STALL_WHITESPACE_BIAS for i in ids}}
+        return {"temperature": STALL_RETRY_TEMPERATURE, "seed": attempt}
 
     def chat(
         self,
@@ -208,11 +260,14 @@ def call_json_with_retries(
     console=None,
     temperature: float = 0.1,
     sampling: dict | None = None,
+    max_tokens: int | None = None,
 ) -> Any | None:
     """chat_json with retries. Returns None once every attempt has failed.
 
     sampling: extra sampling parameters for every attempt (a caller that has
-    already seen the model loop passes a repetition penalty).
+    already seen the model loop passes a repetition penalty). max_tokens: a
+    cap below the default for an answer of known size, so a stall costs
+    seconds rather than minutes.
 
     Returning None rather than raising is deliberate: one bad window should cost
     its own text, not the chapter. But the caller must then *record* the loss —
@@ -224,17 +279,23 @@ def call_json_with_retries(
         try:
             return client.chat_json(
                 model, messages, schema=schema, temperature=temperature,
-                sampling=sampling)
+                sampling=sampling,
+                **({"max_tokens": max_tokens} if max_tokens else {}))
         except LLMError as e:
             last = e
             if isinstance(e, LLMStalled):
                 # Same prompt, same greedy answer, same stall. Change what the
-                # model is allowed to prefer rather than asking again.
-                # Both spellings: vLLM reads repetition_penalty, llama.cpp
-                # reads repeat_penalty, and each ignores the other's key —
-                # which is how three retries on goldberry sent the identical
-                # greedy request and stalled identically three times.
-                sampling = {**(sampling or {}),
+                # model is allowed to prefer rather than asking again: no
+                # whitespace to stall on (see stall_escape), and a repetition
+                # penalty for a content loop. Both spellings of the penalty:
+                # vLLM reads repetition_penalty, llama.cpp reads
+                # repeat_penalty, and each ignores the other's key — which is
+                # how three retries on goldberry sent the identical greedy
+                # request and stalled identically three times.
+                escape = (client.stall_escape(model, attempt)
+                          if hasattr(client, "stall_escape")
+                          else {"temperature": STALL_RETRY_TEMPERATURE, "seed": attempt})
+                sampling = {**(sampling or {}), **escape,
                             "repetition_penalty": STALL_RETRY_REPETITION_PENALTY,
                             "repeat_penalty": STALL_RETRY_REPETITION_PENALTY}
             if console is not None:
@@ -293,3 +354,9 @@ class LLMRouter:
 
     def chat_json(self, model: str, messages: list[dict], **kw) -> Any:
         return self._client(model).chat_json(model, messages, **kw)
+
+    def whitespace_token_ids(self, model: str) -> list[int]:
+        return self._client(model).whitespace_token_ids(model)
+
+    def stall_escape(self, model: str, attempt: int) -> dict:
+        return self._client(model).stall_escape(model, attempt)
